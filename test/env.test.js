@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validateEnv } = require('../config/env');
 
-test('Excel-only mode starts without Google credentials', () => {
+test('CSV mode starts without Google credentials', () => {
   const { env, warnings } = validateEnv({});
   assert.equal(env.PORT, 3000);
   assert.equal(env.POLL_INTERVAL, 30000);

@@ -17,6 +17,9 @@
     missing_start: '缺少开始日期',
     missing_end: '缺少结束日期',
     missing_rewards: '无奖励配置',
+    missing_name: '未匹配活动名称',
+    schedule_conflict: '子表排期不一致',
+    missing_setting: '缺少 EventSetting',
   };
 
   function unique(list) {
@@ -92,6 +95,9 @@
 
   function getStableActivityKey(activity) {
     if (!activity) return '';
+    if (activity.region && activity.eventId != null) {
+      return 'region:' + activity.region + ':' + (activity.namespace || 'Event') + ':' + String(activity.eventId);
+    }
     if (activity.eventId != null && activity.eventId !== '') {
       return 'event:' + String(activity.eventId);
     }
@@ -115,6 +121,9 @@
   function getAnomalyFlags(activity) {
     var flags = [];
     var types = Array.isArray(activity && activity.types) ? activity.types : [];
+    if (activity && activity.nameMapped === false) flags.push('missing_name');
+    if (activity && activity.scheduleConflict) flags.push('schedule_conflict');
+    if (activity && activity.missingSetting) flags.push('missing_setting');
 
     if (types.length === 0 || types.indexOf(TYPE_UNCONFIGURED) !== -1) {
       flags.push('unconfigured');
@@ -147,6 +156,9 @@
       activity && activity.category,
       activity && activity.excelName,
       activity && activity.eventId,
+      activity && activity.region,
+      activity && activity.regionLabel,
+      activity && activity.sourceFiles && activity.sourceFiles.join(' '),
       activity && activity.startDate,
       activity && activity.endDate,
     ];
@@ -170,6 +182,7 @@
 
   function matchesFilters(activity, filters, todayStr) {
     var applied = filters || {};
+    if (applied.region && applied.region !== 'all' && activity.region !== applied.region) return false;
 
     if (applied.search) {
       var query = String(applied.search).trim().toLowerCase();
@@ -181,7 +194,7 @@
     }
 
     if (applied.source && applied.source !== 'all') {
-      if (String((activity && activity.source) || '') !== applied.source) return false;
+      if (String((activity && activity.source) || '') !== applied.source && (activity.sourceFiles || []).indexOf(applied.source) === -1) return false;
     }
 
     if (applied.rewards === 'has' && !hasRewards(activity)) return false;
@@ -206,8 +219,8 @@
   }
 
   function listSources(activities) {
-    return unique((activities || []).map(function (activity) {
-      return String((activity && activity.source) || '').trim();
+    return unique((activities || []).flatMap(function (activity) {
+      return activity.sourceFiles || [String((activity && activity.source) || '').trim()];
     }).filter(Boolean)).sort(function (a, b) {
       return a.localeCompare(b, 'zh-CN');
     });
@@ -221,6 +234,9 @@
       missing_start: 0,
       missing_end: 0,
       missing_rewards: 0,
+      missing_name: 0,
+      schedule_conflict: 0,
+      missing_setting: 0,
     };
 
     (activities || []).forEach(function (activity) {
@@ -516,6 +532,15 @@
     }).sort().join('|');
   }
 
+  function getScheduleSignature(activity) {
+    return JSON.stringify([
+      activity.startDate || '', getEndDate(activity), activity.startTime || '', activity.endTime || '',
+      (activity.configs || []).filter(function (config) { return config.startTime || config.endTime; }).map(function (config) {
+        return [config.table, config.startTime || '', config.endTime || ''].join('|');
+      }).sort(),
+    ]);
+  }
+
   function pushChange(summary, entries, stableKeys, type, activity, before) {
     summary[type] = (summary[type] || 0) + 1;
     entries.push({
@@ -565,7 +590,7 @@
 
         if (!before || !after) continue;
 
-        if ((before.startDate || '') !== (after.startDate || '') || getEndDate(before) !== getEndDate(after)) {
+        if (getScheduleSignature(before) !== getScheduleSignature(after)) {
           pushChange(summary, entries, stableKeys, 'date_changed', after, before);
         }
 

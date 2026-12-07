@@ -856,7 +856,7 @@ main { flex: 1; }
 
 .command-select-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.6rem;
 }
 
@@ -3423,3 +3423,5 @@ footer {
   .swimlane-name { min-width: 65px; max-width: 65px; }
   .swimlane-tag { display: none; }
 }
+
+.csv-config-fields { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; }

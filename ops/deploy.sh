@@ -35,8 +35,12 @@ fi
 
 if [[ -n "${RELEASE_DIR}" ]]; then
   [[ -d "${RELEASE_DIR}" ]] || fail "Release directory not found: ${RELEASE_DIR}"
-  log "Validating persisted RCT Excel source before replacing the running release"
-  NODE_PATH="${APP_DIR}/node_modules" node "${RELEASE_DIR}/scripts/check-excel-source.js" "${APP_DIR}"
+  log "Installing candidate dependencies and validating RCT CSV before replacing the running release"
+  npm ci --omit=dev --prefix "${RELEASE_DIR}"
+  if [[ -n "${CSV_BUNDLE:-}" ]]; then
+    node "${RELEASE_DIR}/scripts/install-csv-bundle.js" "${APP_DIR}" "${CSV_BUNDLE}" "${CSV_BUNDLE_SHA256:?CSV bundle checksum is required}"
+  fi
+  node "${RELEASE_DIR}/scripts/check-excel-source.js" "${APP_DIR}"
   log "Syncing release bundle from ${RELEASE_DIR} to ${APP_DIR}"
   rsync -a --delete \
     --exclude '.env' \
@@ -84,7 +88,7 @@ fi
 
 pm2 save
 
-log "Checking readiness and a successful live Excel read"
+log "Checking readiness and a successful live regional CSV read"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
   if curl --fail --silent "http://127.0.0.1:${APP_PORT}/readyz" >/dev/null && \
     curl --fail --silent "http://127.0.0.1:${APP_PORT}/healthz" | node -e '
@@ -92,7 +96,7 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
       process.stdin.on("data", chunk => input += chunk);
       process.stdin.on("end", () => {
         const health = JSON.parse(input);
-        if (health.dataSource !== "excel" || !health.initialLoadComplete || health.lastPollError || health.usingSnapshot) process.exit(1);
+        if (health.dataSource !== "csv" || !health.initialLoadComplete || health.lastPollError || health.usingSnapshot) process.exit(1);
         console.log(JSON.stringify(health));
       });
     '; then
@@ -103,6 +107,9 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   fi
   sleep 2
 done
+
+node scripts/verify-csv-live.js "${APP_DIR}"
+if [[ -n "${CSV_BUNDLE:-}" ]]; then rm -f "${CSV_BUNDLE}"; fi
 
 CURRENT_REV="${RELEASE_REV:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
 if [[ -n "${CURRENT_REV}" ]]; then

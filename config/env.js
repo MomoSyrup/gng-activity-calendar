@@ -75,6 +75,8 @@ function validateEnv(source) {
       PORT: readInteger(source, 'PORT', { defaultValue: 3000, min: 1, max: 65535 }),
       POLL_INTERVAL: readInteger(source, 'POLL_INTERVAL', { defaultValue: 30000, min: 30000 }),
       EVENT_EXCEL_PATH: readString(source, 'EVENT_EXCEL_PATH'),
+      EVENT_CSV_DIR: readString(source, 'EVENT_CSV_DIR'),
+      CALENDAR_DEFAULT_REGION: readString(source, 'CALENDAR_DEFAULT_REGION', { defaultValue: 'CN' }),
       CALENDAR_PUBLIC_URL: readString(source, 'CALENDAR_PUBLIC_URL'),
       HTTPS_PROXY: readString(source, 'HTTPS_PROXY') || readString(source, 'https_proxy'),
       HTTP_PROXY: readString(source, 'HTTP_PROXY') || readString(source, 'http_proxy'),

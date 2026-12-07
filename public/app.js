@@ -36,6 +36,7 @@
 
   var filterSearchEl = document.getElementById('filter-search');
   var filterStatusEl = document.getElementById('filter-status');
+  var filterRegionEl = document.getElementById('filter-region');
   var filterSourceEl = document.getElementById('filter-source');
   var filterRewardsEl = document.getElementById('filter-rewards');
   var filterAnomalyEl = document.getElementById('filter-anomaly');
@@ -90,6 +91,10 @@
   };
 
   var TYPE_CSS = {
+    '里程碑活动': 'type-tag-task',
+    '签到活动': 'type-tag-task',
+    '宣传活动': 'type-tag-web',
+    '装备返还活动': 'type-tag-other',
     '任务活动': 'type-tag-task',
     '抽奖活动': 'type-tag-gacha',
     '兑换活动': 'type-tag-redeem',
@@ -101,6 +106,10 @@
   };
 
   var TYPE_FILTER_KEY = {
+    '里程碑活动': 'milestone',
+    '签到活动': 'attendance',
+    '宣传活动': 'promo',
+    '装备返还活动': 'compensation',
     '任务活动': 'task',
     '抽奖活动': 'gacha',
     '兑换活动': 'redeem',
@@ -112,6 +121,10 @@
   };
 
   var FILTER_LABELS = {
+    milestone: '里程碑活动',
+    attendance: '签到活动',
+    promo: '宣传活动',
+    compensation: '装备返还活动',
     all: '全部',
     task: '任务活动',
     gacha: '抽奖活动',
@@ -192,6 +205,7 @@
       error: '',
     },
     filters: {
+      region: 'CN',
       search: '',
       status: 'all',
       source: 'all',
@@ -716,8 +730,8 @@
     if (!environmentConfigSummaryEl) return;
     var info = state.environmentConfig && state.environmentConfig.environment;
     environmentConfigSummaryEl.textContent = info
-      ? 'RCT 活动仅来自 Event.xlsx。当前文件：' + (info.eventExcelPath || '未配置') + (info.eventExcelOverrideActive ? '（已使用手动上传文件）' : '')
-      : '正在读取 RCT Excel 数据源信息…';
+      ? '活动配置：' + (info.eventCsvDir || '未配置') + '；名称映射：' + (info.eventExcelPath || '未配置') + '。CN 为国服，其余按文件后缀区分服务器。'
+      : '正在读取 RCT CSV 数据源信息…';
     renderEnvironmentReadDebug(info);
     renderEventUploadAccess();
   }
@@ -744,14 +758,18 @@
     if (!environmentReadDebugSummaryEl || !environmentReadDebugEl) return;
     var summary = info && info.lastReadSummary;
     environmentReadDebugSummaryEl.textContent = summary
-      ? '已读取 ' + String(summary.eventSettingsCount || 0) + ' 条 EventSetting 配置'
-      : '尚未成功读取 Event.xlsx，请检查文件路径或上传有效文件。';
-    var html = '<div class="environment-read-debug-card"><h4>Event.xlsx</h4>';
+      ? '已读取 ' + String(summary.activityCount || 0) + ' 个服务器活动，' + String((summary.files || []).length) + ' 份 CSV；未匹配名称 ' + String(summary.unmappedNames || 0) + ' 个'
+      : '尚未成功读取 RCT CSV，请检查目录及分区文件完整性。';
+    var html = '<div class="environment-read-debug-card"><h4>RCT CSV + CNSBT 名称映射</h4>';
     html += '<p>文件：' + escapeHtml(info && info.eventExcelPath || '未配置') + '</p>';
+    html += '<p>CSV 目录：' + escapeHtml(info && info.eventCsvDir || '未配置') + '</p>';
+    if (summary && summary.nameWarning) html += '<p>名称映射不可用：' + escapeHtml(summary.nameWarning) + '</p>';
     if (summary) html += '<p>最近读取：' + escapeHtml(formatRelativeTime(summary.readAt)) + '</p>';
     if (state.health.healthz && state.health.healthz.lastPollError) {
       html += '<p>读取失败：' + escapeHtml(state.health.healthz.lastPollError) + '</p>';
     }
+    if (summary) (summary.regions || []).forEach(function (r) { html += '<p>' + escapeHtml(r.label) + '：' + r.activities + ' 个活动</p>'; });
+    if (summary) html += '<details><summary>CSV 读取明细</summary>' + (summary.files || []).map(function (f) { return '<p>' + escapeHtml(f.file) + '：' + f.rows + ' 行</p>'; }).join('') + '</details>';
     html += '</div>';
     environmentReadDebugEl.innerHTML = html;
   }
@@ -856,6 +874,11 @@
   }
 
   function initFilterControls() {
+    if (filterRegionEl) filterRegionEl.addEventListener('change', function () {
+      state.filters.region = filterRegionEl.value;
+      state.filters.source = 'all';
+      renderAfterFilterChange();
+    });
     if (filterSearchEl) {
       filterSearchEl.addEventListener('input', function () {
         state.filters.search = filterSearchEl.value.trim();
@@ -1198,6 +1221,7 @@
     switchView();
     renderHealthStrip();
     renderChangeBanner();
+    renderRegionOptions();
     renderSourceOptions();
     renderQuickViewBar();
     renderFilterResult();
@@ -1268,9 +1292,22 @@
     if (filterAnomalyEl) filterAnomalyEl.value = state.filters.anomaly;
   }
 
+  function renderRegionOptions() {
+    if (!filterRegionEl) return;
+    var info = state.environmentConfig && state.environmentConfig.environment;
+    var regions = info && info.lastReadSummary && info.lastReadSummary.regions;
+    if (!regions) regions = Array.from(new Set(state.activities.map(function (a) { return a.region; }).filter(Boolean))).map(function (code) { return { code: code, label: code === 'CN' ? '国服（CN）' : code + ' 服' }; });
+    if (!regions.length) return;
+    filterRegionEl.innerHTML = '<option value="all">全部服务器</option>' + regions.map(function (entry) {
+      return '<option value="' + escapeAttr(entry.code) + '">' + escapeHtml(entry.label) + '</option>';
+    }).join('');
+    if (state.filters.region !== 'all' && !regions.some(function (r) { return r.code === state.filters.region; })) state.filters.region = regions[0].code;
+    filterRegionEl.value = state.filters.region;
+  }
+
   function renderSourceOptions() {
     if (!filterSourceEl) return;
-    var sourceOptions = listSources(state.activities);
+    var sourceOptions = listSources(state.activities.filter(function (a) { return state.filters.region === 'all' || a.region === state.filters.region; }));
     var html = '<option value="all">全部来源</option>';
     sourceOptions.forEach(function (source) {
       html += '<option value="' + escapeAttr(source) + '">' + escapeHtml(source) + '</option>';
@@ -1301,7 +1338,7 @@
         className: ready ? 'ok' : 'warn',
         title: '\u6570\u636e\u5c31\u7eea',
         value: ready ? '\u5df2\u5c31\u7eea' : '\u51c6\u5907\u4e2d',
-        meta: healthPayload.usingSnapshot ? 'Excel 读取失败，使用历史快照' : (ready ? 'Excel 数据已加载' : '请配置或上传 Event.xlsx'),
+        meta: healthPayload.usingSnapshot ? 'CSV 读取失败，使用历史快照' : (ready ? '分区 CSV 数据已加载' : '请配置 RCT CSV 目录'),
       },
       {
         className: pollHealthy ? 'ok' : 'warn',
@@ -1313,7 +1350,7 @@
         className: snapshotCount > 0 ? 'ok' : 'warn',
         title: '\u5feb\u7167\u515c\u5e95',
         value: snapshotCount + ' \u6761\u6d3b\u52a8',
-        meta: (healthPayload.usingSnapshot ? '当前使用上次成功读取的 Excel 快照，' : '数据源 Event.xlsx，') + '检查间隔 ' + formatPollInterval(healthPayload.pollIntervalMs),
+        meta: (healthPayload.usingSnapshot ? '当前使用上次成功读取的 CSV 快照，' : '数据源 RCT CSV，') + '检查间隔 ' + formatPollInterval(healthPayload.pollIntervalMs),
       },
       {
         className: 'neutral',
@@ -1419,7 +1456,7 @@
   function renderTypeFilterBar() {
     var baseActivities = getFilteredActivities({ includeTypeFilter: false });
     var counts = getTypeCounts(baseActivities);
-    var filters = ['all', 'task', 'gacha', 'redeem', 'bravo', 'overview', 'web', 'other', 'unconf'];
+    var filters = ['all', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
     var html = '';
     filters.forEach(function (key) {
       var count = counts[key] || 0;
@@ -1436,7 +1473,7 @@
     if (!favoritesStripEl) return;
 
     var favorites = state.activities
-      .filter(isFavorite)
+      .filter(function (activity) { return isFavorite(activity) && (state.filters.region === 'all' || activity.region === state.filters.region); })
       .sort(compareActivitiesForDisplay)
       .slice(0, 8);
 
@@ -1724,7 +1761,7 @@
     }
 
     var groups = {};
-    var order = ['task', 'gacha', 'redeem', 'bravo', 'overview', 'web', 'other', 'unconf'];
+    var order = ['task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
 
     monthActivities.forEach(function (activity) {
       var key = 'unconf';
@@ -2028,7 +2065,7 @@
     html += renderOpsStat('\u6570\u636e\u5c31\u7eea', readyPayload.ready ? '\u5df2\u5c31\u7eea' : '\u51c6\u5907\u4e2d', readyPayload.ready ? '\u521d\u59cb\u62c9\u53d6\u5df2\u5b8c\u6210' : '\u7b49\u5f85\u9996\u8f6e\u6570\u636e');
     html += renderOpsStat('\u6700\u8fd1\u6210\u529f\u8f6e\u8be2', healthPayload.lastPollSuccessAt ? formatRelativeTime(healthPayload.lastPollSuccessAt) : '\u6682\u65e0', healthPayload.lastPollSuccessAt || '\u5c1a\u672a\u8bb0\u5f55\u8f6e\u8be2\u7ed3\u679c');
     html += renderOpsStat('\u5feb\u7167\u6d3b\u52a8', String(snapshotCount), '\u5f53\u524d\u73af\u5883\u5feb\u7167\u4e2d\u7684\u6d3b\u52a8\u6570');
-    html += renderOpsStat('数据来源', 'Event.xlsx', healthPayload.usingSnapshot ? '当前使用 Excel 快照' : 'RCT Excel 配置');
+    html += renderOpsStat('数据来源', 'RCT CSV', healthPayload.usingSnapshot ? '当前使用 CSV 快照' : '分服务器读取，Excel 仅补名称');
     html += renderOpsStat('\u8f6e\u8be2\u95f4\u9694', formatPollInterval(healthPayload.pollIntervalMs), '\u540e\u7aef\u62c9\u53d6\u95f4\u9694');
     html += '</div>';
     if (healthPayload.lastPollError) {
@@ -2049,6 +2086,9 @@
     html += renderSummaryCard('未绑定 Event', counts.missing_event, '没有匹配到 Event 配置');
     html += renderSummaryCard('缺少开始日期', counts.missing_start, '无法进入日历定位');
     html += renderSummaryCard('缺少结束日期', counts.missing_end, '时间跨度仍不完整');
+    html += renderSummaryCard('未匹配名称', counts.missing_name || 0, 'CSV ID 在名称表中没有对应名称');
+    html += renderSummaryCard('子表排期不一致', counts.schedule_conflict || 0, '查看活动详情中的各表独立排期');
+    html += renderSummaryCard('缺少 EventSetting', counts.missing_setting || 0, '子表有配置，但总表无对应 ID');
     html += renderSummaryCard('无奖励配置', counts.missing_rewards, '活动已排期但奖励为空');
     html += '</div>';
     opsSummaryEl.innerHTML = html;
@@ -2153,6 +2193,16 @@
     html += '<div class="activity-drawer-line"><strong>来源</strong><span>' + escapeHtml(activity.source || '未知来源') + '</span></div>';
     if (activity.category) html += '<div class="activity-drawer-line"><strong>类别</strong><span>' + escapeHtml(activity.category) + '</span></div>';
     if (activity.excelName) html += '<div class="activity-drawer-line"><strong>Excel 名称</strong><span>' + escapeHtml(activity.excelName) + '</span></div>';
+    if (activity.region) html += '<div class="activity-drawer-line"><strong>服务器</strong><span>' + escapeHtml(activity.regionLabel || activity.region) + '</span></div>';
+    if (activity.nameMapped === false) html += '<p>名称映射未匹配，暂以配置 ID 展示。</p>';
+    if (activity.configs) {
+      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。日历主排期采用 EventSetting；缺少总表时采用首个活动子表。</p>';
+      activity.configs.forEach(function (config) {
+        html += '<details><summary>' + escapeHtml(config.file) + ' · 第 ' + config.row + ' 行 · ' + escapeHtml((config.startTime || '无开始时间') + ' ~ ' + (config.endTime || '无结束时间')) + '</summary>';
+        html += '<pre class="csv-config-fields">' + escapeHtml(JSON.stringify(config.fields, null, 2)) + '</pre></details>';
+      });
+    }
+
     html += '</section>';
 
     html += '<section class="activity-drawer-section">';
@@ -2285,6 +2335,7 @@
 
   function jumpToActivity(activity) {
     if (!activity) return;
+    if (activity.region) state.filters.region = activity.region;
     if (activity.startDate) {
       var startDate = parseDate(activity.startDate);
       if (startDate) {
@@ -2414,7 +2465,7 @@
 
   function getFilteredActivities(options) {
     var settings = options || {};
-    var filtered = state.activities.slice();
+    var filtered = state.activities.filter(function (a) { return state.filters.region === 'all' || a.region === state.filters.region; });
     var formFilters = {
       search: state.filters.search,
       status: state.filters.status,
@@ -2717,7 +2768,7 @@
   }
 
   function getDisplayName(activity, periodMap) {
-    if (activityDisplay.getDisplayName) return activityDisplay.getDisplayName(activity, periodMap);
+    if (activityDisplay.getDisplayName) return activityDisplay.getDisplayName(activity, periodMap) + (activity.region ? ' · ' + (activity.regionLabel || activity.region) : '');
     return (activity && activity.name) || '';
   }
 
@@ -2904,6 +2955,7 @@
 
     state.filters.search = params.get('q') || '';
     state.filters.status = params.get('status') || 'all';
+    state.filters.region = params.get('region') || 'CN';
     state.filters.source = params.get('source') || 'all';
     state.filters.rewards = params.get('rewards') || 'all';
     state.filters.anomaly = params.get('anomaly') || 'all';
@@ -2922,6 +2974,7 @@
     if (state.activeTypeFilter !== 'all') params.set('type', state.activeTypeFilter);
     if (state.filters.search) params.set('q', state.filters.search);
     if (state.filters.status !== 'all') params.set('status', state.filters.status);
+    params.set('region', state.filters.region);
     if (state.filters.source !== 'all') params.set('source', state.filters.source);
     if (state.filters.rewards !== 'all') params.set('rewards', state.filters.rewards);
     if (state.filters.anomaly !== 'all') params.set('anomaly', state.filters.anomaly);

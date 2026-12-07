@@ -1,7 +1,7 @@
 {
   "name": "gng-activity-calendar",
   "version": "0.4.0",
-  "description": "GNG 游戏活动日历 - 读取 RCT Event.xlsx，支持 AI 知识库集成",
+  "description": "GNG 游戏活动日历 - 读取 RCT 分区 CSV，CNSBT Excel 补充名称，支持 AI 知识库集成",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -19,14 +19,15 @@
     "node": ">=20.20 <25"
   },
   "dependencies": {
+    "csv-parse": "^7.0.3",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
+    "google-auth-library": "^10.6.1",
     "https-proxy-agent": "^9.0.0",
     "multer": "^2.1.1",
     "puppeteer-core": "^24.40.0",
     "socket.io": "^4.8.3",
     "ssh2": "^1.17.0",
-    "xlsx": "^0.18.5",
-    "google-auth-library": "^10.6.1"
+    "xlsx": "^0.18.5"
   }
 }

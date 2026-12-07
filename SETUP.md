@@ -7,28 +7,30 @@
 ```env
 PORT=3000
 POLL_INTERVAL=30000
+EVENT_CSV_DIR=D:\P4\Branches\RCT\Config
+CALENDAR_DEFAULT_REGION=CN
 EVENT_EXCEL_PATH=D:\P4\Branches\CNSBT\Excel\Event.xlsx
 ```
 
 Linux 上可设置 `EVENT_EXCEL_PATH=/opt/gng-activity-calendar/data/Event.xlsx`。不需要启用 Google Sheets API、配置 Sheet ID 或获取 refresh token。
 
-本机当前使用 P4 CNSBT 文件。线上使用同步副本 `data/uploads/cnsbt-Event.xlsx`，由 RCT 的上传覆盖路径指向该文件；Linux 不能直接访问本机 D 盘。此次同步不包含后续 P4 自动同步。
+本机当前使用 P4 CNSBT 文件。名称映射在服务器上使用同步副本 `data/uploads/cnsbt-Event.xlsx`，由 RCT 的上传覆盖路径指向该文件；Linux 不能直接访问本机 D 盘。此次同步不包含后续 P4 自动同步。
 
-手动同步可运行 `Sync CNSBT Event Excel` 工作流：将文件 Base64 分成两个小于 48 KB 的片段，临时保存到 `EVENT_EXCEL_UPLOAD_PART_1`、`EVENT_EXCEL_UPLOAD_PART_2` Actions secrets，以文件 SHA-256 作为工作流输入。流程会校验文件、备份配置、重启并验证活动数量，失败时恢复原配置。运行结束后删除这两个临时 secrets，勿将 Excel 内容提交到代码仓库。
+手动同步可运行 `Sync CNSBT Event Excel` 工作流：将文件 Base64 分成两个小于 48 KB 的片段，临时保存到 `EVENT_EXCEL_UPLOAD_PART_1`、`EVENT_EXCEL_UPLOAD_PART_2` Actions secrets，以文件 SHA-256 作为工作流输入。流程会校验名称文件及现有 CSV、备份配置、重启并验证 CSV 活动数量，失败时恢复原配置。运行结束后删除这两个临时 secrets，勿将 Excel 内容提交到代码仓库。
 
 文件优先级：RCT 的 `eventExcelOverridePath`（网页上传自动设置）→ `EVENT_EXCEL_PATH` → 项目下的 `data/Event.xlsx`。
 
 已有 RCT 上传路径继续生效。取消上传覆盖时，由运维清空 `data/environment-config.json` 对应字段并重启。旧 Sheets 配置被忽略，下一次上传保存配置时清理。
 
-## 2. Excel 格式
+## 2. CSV 和名称 Excel
 
-- 必需工作表为 `EventSetting`，前五行为表头/说明，第六行开始读取数据。
-- 列顺序为 Event ID、名称、备注、开始日期、结束日期。
-- 日期按 Excel 数值日期转换，缺失日期保留为空，供巡检提示。
-- 可选类型表为 `EventTask`、`EventGacha`、`EventRedeem`、`EventGachaBravo`，从第六行的首列读取 Event ID。
-- `EventOverview` 识别仅说明页活动；其余活动根据名称识别网页活动或标为其他活动。
+CSV 读取规则见 [README.md](./README.md)。每份 CSV 第一行为字段名，第二行为说明，随后为数据；支持 UTF-8 BOM、UTF-16LE 和 GB18030，支持引号、逗号和多行字段。EventSetting 的 ID 不可重复；其他表的同 ID 多行完整保留。空表有效，缺失文件、无效 ID 或日期会阻止本次刷新。
 
-活动名称优先使用备注，其次名称，再回退为 Event ID。当前不提取奖励明细。缺少 `EventSetting` 的文件会被拒绝；仅包含表头的有效工作簿表示活动为空。
+CNSBT 名称工作簿仍保留原导出格式：第 4 行字段名、第 5 行说明、第 6 行起为记录。EventSetting 中按 EventID 读取活动备注或可读名称。工作簿仅补名称，不提供活动列表、日期、类型或分区。上传空工作簿只会使未匹配活动回退为 ID 展示。
+
+线上准备完整的 91 份分区 CSV（当前 7 个服务器 × 13 张表），放到 `/opt/gng-activity-calendar/data/config/rct/`；或者设置 `EVENT_CSV_DIR` 为另一个服务器实际目录。保留 CNSBT 名称 Excel 上传路径即可。之后再部署代码。勿将内部配置文件提交到公开仓库。
+
+部署流水线支持通过临时 Actions secrets 同步 CSV：`RCT_CSV_UPLOAD_PART_1`、`RCT_CSV_UPLOAD_PART_2` 保存 gzip JSON 配置包的 Base64 两段，`RCT_CSV_UPLOAD_SHA256` 保存包哈希。包包含 `version: 1`、以文件名为键及文件 Base64 为值的 `files`、各服 `regions` 数量、`nameExcelSha256`。安装脚本在切换前验证文件清单、CSV 内容、线上名称表哈希和数量，并保留原 CSV 目录。安装目标须在应用的 `data/` 内。部署结束后删除这三个临时 secrets；后续纯代码发布继续使用服务器现有 CSV。
 
 ## 3. Google 企业邮箱登录
 
@@ -76,4 +78,4 @@ GitHub Secrets：`SERVER_HOST`、`SERVER_USER`、`SERVER_SSH_KEY`，可选 `SERV
 
 将生产 `.env` 和 RCT Excel 放到服务器，推送 `master` 后 Actions 自动检查、SSH 发布及重启 PM2，保留 `.env` 和 `data/`。Nginx 模板见 `ops/nginx/gng-activity-calendar.conf`。
 
-切换 Excel-only 不会自动上传本地 Excel。发布前确认服务器的 RCT 上传文件或 `EVENT_EXCEL_PATH` 有效，发布后检查 `/healthz`、`/readyz` 和活动内容。可移除旧 Sheets 配置变量，保留网页登录所需配置。
+切换 CSV 读取不会自动同步 P4。发布前确认服务器 CSV 目录和名称 Excel 文件有效，发布后检查 `/healthz`、`/readyz`、服务器筛选及活动内容。可移除旧 Sheets 配置变量，保留网页登录所需配置。

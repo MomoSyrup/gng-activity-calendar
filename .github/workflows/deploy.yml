@@ -100,17 +100,36 @@ jobs:
             "${BUNDLE_PATH}" \
             "${SERVER_USER}@${SERVER_HOST}:/tmp/gng-activity-calendar-release.tgz"
 
+      - name: Upload optional encrypted RCT CSV bundle
+        env:
+          CSV_PART_1: ${{ secrets.RCT_CSV_UPLOAD_PART_1 }}
+          CSV_PART_2: ${{ secrets.RCT_CSV_UPLOAD_PART_2 }}
+          CSV_SHA256: ${{ secrets.RCT_CSV_UPLOAD_SHA256 }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$CSV_PART_1$CSV_PART_2$CSV_SHA256" ]]; then exit 0; fi
+          [[ -n "$CSV_PART_1" && -n "$CSV_PART_2" && "$CSV_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          LOCAL_CSV="$RUNNER_TEMP/rct-config.json.gz"
+          printf '%s%s' "$CSV_PART_1" "$CSV_PART_2" | base64 --decode > "$LOCAL_CSV"
+          printf '%s  %s\n' "$CSV_SHA256" "$LOCAL_CSV" | sha256sum --check
+          REMOTE_CSV="/tmp/rct-config-${GITHUB_RUN_ID}.json.gz"
+          scp -i ~/.ssh/id_ed25519 -P "$SERVER_PORT" "$LOCAL_CSV" "${SERVER_USER}@${SERVER_HOST}:${REMOTE_CSV}"
+          echo "CSV_BUNDLE_REMOTE=$REMOTE_CSV" >> "$GITHUB_ENV"
+
       - name: Run Remote Deploy Script
+        env:
+          CSV_BUNDLE_SHA256: ${{ secrets.RCT_CSV_UPLOAD_SHA256 }}
         shell: bash
         run: |
           set -Eeuo pipefail
 
           ssh -i ~/.ssh/id_ed25519 -p "${SERVER_PORT}" \
             "${SERVER_USER}@${SERVER_HOST}" \
-            "APP_DIR='${SERVER_APP_DIR}' RELEASE_REV='${GITHUB_SHA}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
+            "APP_DIR='${SERVER_APP_DIR}' CSV_BUNDLE='${CSV_BUNDLE_REMOTE:-}' CSV_BUNDLE_SHA256='${CSV_BUNDLE_SHA256}' RELEASE_REV='${GITHUB_SHA}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
             < ops/deploy.sh
 
       - name: Clean Up SSH Key
         if: always()
         shell: bash
-        run: rm -f ~/.ssh/id_ed25519
+        run: rm -f ~/.ssh/id_ed25519 "$RUNNER_TEMP/rct-config.json.gz"

@@ -13,7 +13,9 @@ const http = require('http');
 const activityDisplay = require('../shared/activity-display');
 
 const outPath = process.argv[2] || '/opt/gng-activity-calendar/public/generated/calendar-push-latest.png';
-const apiUrl  = process.argv[3] || 'http://127.0.0.1:3000/api/calendar';
+const apiEndpoint = new URL(process.argv[3] || 'http://127.0.0.1:3000/api/calendar');
+if (!apiEndpoint.searchParams.has('region')) apiEndpoint.searchParams.set('region', process.env.CALENDAR_DEFAULT_REGION || 'CN');
+const apiUrl = apiEndpoint.toString();
 const webUrl  = (process.argv[4] || 'http://101.133.141.32').replace(/\/$/, '');
 
 const BASE_DIR = path.join(__dirname, '..');
@@ -72,9 +74,13 @@ function eventOnDay(a, dateStr) {
 //   Keyed on the exact type strings returned by /api/calendar.
 //   Priority order controls which type wins when multiple types are present.
 
-const TYPE_PRIORITY = ['网页活动', '新抽奖', '抽奖活动', '兑换活动', '任务活动', '仅说明页活动'];
+const TYPE_PRIORITY = ['里程碑活动', '签到活动', '宣传活动', '装备返还活动', '网页活动', '新抽奖', '抽奖活动', '兑换活动', '任务活动', '仅说明页活动'];
 
 const TYPE_MAP = {
+  '里程碑活动': { border: '#7ab870', rowBg: 'rgba(6,22,8,0.70)', mark: '#7ab870', tag: '里程碑' },
+  '签到活动': { border: '#7ab870', rowBg: 'rgba(6,22,8,0.70)', mark: '#7ab870', tag: '签到' },
+  '宣传活动': { border: '#9080c0', rowBg: 'rgba(18,10,30,0.72)', mark: '#9080c0', tag: '宣传' },
+  '装备返还活动': { border: '#c9a84c', rowBg: 'rgba(30,18,3,0.72)', mark: '#c9a84c', tag: '返还' },
   '网页活动':    { border: '#9080c0', rowBg: 'rgba(18,10,30,0.72)', mark: '#9080c0', tag: '网页' },
   '新抽奖':      { border: '#50a8c8', rowBg: 'rgba(4,18,30,0.72)',  mark: '#50a8c8', tag: '抽奖' },
   '抽奖活动':    { border: '#50a8c8', rowBg: 'rgba(4,18,30,0.72)',  mark: '#50a8c8', tag: '抽奖' },

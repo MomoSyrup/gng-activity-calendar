@@ -9,6 +9,9 @@
 
   function activityIdentityKey(activity) {
     return [
+      (activity && activity.region) || '',
+      (activity && activity.namespace) || '',
+      (activity && activity.eventId) || '',
       (activity && activity.name) || '',
       (activity && activity.startDate) || '',
       (activity && activity.endDate) || '',
@@ -30,8 +33,8 @@
   function buildPeriodIndexMap(activities) {
     var byName = {};
     (activities || []).forEach(function (activity) {
-      var name = (activity && activity.name) || '';
-      if (!name) return;
+      if (!activity || !activity.name) return;
+      var name = [(activity.region || ''), (activity.namespace || ''), activity.name].join('|');
       if (!byName[name]) byName[name] = [];
       byName[name].push(activity);
     });

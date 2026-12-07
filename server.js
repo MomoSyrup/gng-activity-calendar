@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const multer = require('multer');
 const { env, envWarnings } = require('./config/env');
 const excelReader = require('./excel-reader');
+const csvReader = require('./csv-reader');
 const alphaSync = require('./alpha-knowledge-sync');
 const seatalkBot = require('./seatalk-bot');
 const appAuth = require('./lib/app-auth');
@@ -41,7 +42,7 @@ const ENVIRONMENT_DEFS = Object.freeze({
   rct: {
     key: 'rct',
     label: 'RCT',
-    source: 'excel',
+    source: 'csv',
     defaultEventExcelPath: env.EVENT_EXCEL_PATH || path.join(DATA_DIR, 'Event.xlsx'),
   },
 });
@@ -119,7 +120,7 @@ function getEnvironmentRuntimeEntry(envKey) {
 }
 
 function getEnvironmentSnapshotPath(envKey) {
-  return path.join(DATA_DIR, `activity-snapshot-${envKey}-excel.json`);
+  return path.join(DATA_DIR, `activity-snapshot-${envKey}-csv.json`);
 }
 
 function getEnvironmentUploadPath(envKey) {
@@ -134,6 +135,10 @@ function getEnvironmentEventExcelPath(envKey) {
   return getEnvironmentDef(envKey).defaultEventExcelPath;
 }
 
+function getEventCsvDir() {
+  return env.EVENT_CSV_DIR || path.join(DATA_DIR, 'config', 'rct');
+}
+
 function buildEnvironmentView(envKey) {
   const envDef = getEnvironmentDef(envKey);
   const envState = getEnvironmentState(envKey);
@@ -141,6 +146,8 @@ function buildEnvironmentView(envKey) {
     key: envDef.key,
     label: envDef.label,
     source: envDef.source,
+    eventCsvDir: getEventCsvDir(),
+    defaultRegion: env.CALENDAR_DEFAULT_REGION,
     eventExcelPath: getEnvironmentEventExcelPath(envKey),
     eventExcelOverrideActive: !!getEnvironmentRuntimeEntry(envKey).eventExcelOverridePath,
     lastReadSummary: envState ? envState.lastReadSummary : null,
@@ -151,7 +158,7 @@ function createEnvironmentStates() {
   return Object.keys(ENVIRONMENT_DEFS).reduce((accumulator, envKey) => {
     accumulator[envKey] = {
       key: envKey,
-      excelReader: excelReader.createReader(),
+      csvReader: csvReader.createReader(),
       cachedActivitiesSnapshot: [],
       hasSnapshot: false,
       lastReadSummary: null,
@@ -405,24 +412,26 @@ function saveActivitySnapshot(envKey, activities, reason) {
   }
 }
 
-// --------------- Excel refresh ---------------
+// --------------- Regional CSV refresh ---------------
 
 async function pollEnvironment(envKey) {
   const envState = getEnvironmentState(envKey);
   try {
     const excelPath = getEnvironmentEventExcelPath(envKey);
-    envState.excelReader.load(excelPath);
-    const activities = envState.excelReader.getActivities();
+    envState.csvReader.load(getEventCsvDir(), excelPath);
+    const activities = envState.csvReader.getActivities();
     const changed = !envState.hasSnapshot || JSON.stringify(activities) !== JSON.stringify(envState.cachedActivitiesSnapshot);
     envState.lastReadSummary = {
       environment: envKey,
-      source: 'excel',
+      source: 'csv',
+      eventCsvDir: getEventCsvDir(),
       eventExcelPath: excelPath,
-      eventSettingsCount: envState.excelReader.getEventSettings().length,
+      activityCount: activities.length,
+      ...envState.csvReader.getSummary(),
       readAt: new Date().toISOString(),
     };
     if (changed) {
-      saveActivitySnapshot(envKey, activities, 'excel-refresh');
+      saveActivitySnapshot(envKey, activities, 'csv-refresh');
       io.emit('calendar:update', { environment: envKey });
       triggerAlphaSync();
     }
@@ -432,7 +441,7 @@ async function pollEnvironment(envKey) {
     return true;
   } catch (err) {
     runtimeState.lastPollError = err.message;
-    logger.error('excel_refresh_failed', { environment: envKey, error: err.message });
+    logger.error('csv_refresh_failed', { environment: envKey, error: err.message });
     return false;
   }
 }
@@ -518,7 +527,10 @@ function buildHealthPayload() {
     startedAt: new Date(runtimeState.startedAt).toISOString(),
     pollIntervalMs: POLL_INTERVAL,
     snapshotActivities: snapshotCounts,
-    dataSource: 'excel',
+    dataSource: 'csv',
+    defaultRegion: env.CALENDAR_DEFAULT_REGION,
+    nameWarning: getEnvironmentState(DEFAULT_ENVIRONMENT).lastReadSummary?.nameWarning || '',
+    regions: getEnvironmentState(DEFAULT_ENVIRONMENT).lastReadSummary?.regions || [],
     usingSnapshot: !!runtimeState.lastPollError && getEnvironmentState(DEFAULT_ENVIRONMENT).hasSnapshot,
     lastPollSuccessAt: runtimeState.lastPollSuccessAt,
     lastPollError: runtimeState.lastPollError || null,
@@ -639,7 +651,7 @@ app.use(express.static(path.join(__dirname, 'public'), staticAssetOptions));
 app.use(['/api/data', '/api/calendar', '/api/environment-config', '/api/event-upload'], requireRctEnvironment);
 
 app.get('/api/data', requireAuthForApi, (_req, res) => {
-  res.status(410).json({ error: 'data_source_removed', message: 'Use /api/calendar for Event.xlsx activities.' });
+  res.status(410).json({ error: 'data_source_removed', message: 'Use /api/calendar for regional CSV activities.' });
 });
 
 app.get('/api/environment-config', requireAuthForApi, (req, res) => {
@@ -676,7 +688,7 @@ app.patch('/api/admin/users/:accountId/role', requireAuthForApi, requireUserMana
 });
 
 app.post('/api/environment-config', requireAuthForApi, requireDataManager, express.json({ limit: '256kb' }), requireRctEnvironment, (_req, res) => {
-  res.status(410).json({ error: 'data_source_removed', message: 'Upload Event.xlsx to update RCT activities.' });
+  res.status(410).json({ error: 'data_source_removed', message: 'Configure EVENT_CSV_DIR for RCT CSV activities. Excel uploads only update names.' });
 });
 
 app.post('/api/seatalk-push', (req, res) => {
@@ -724,17 +736,17 @@ function buildTypedActivities(envKey) {
   return getEnvironmentState(envKey).cachedActivitiesSnapshot;
 }
 
-/** 与网页一致：先读取最新 Event.xlsx，再读同一套 /api/calendar JSON */
+/** 推送使用默认服务器，避免将不同服务器活动混为一组。 */
 async function activitiesForSeaTalkPush() {
   await poll();
-  return buildTypedActivities('rct');
+  return buildTypedActivities('rct').filter((activity) => activity.region === env.CALENDAR_DEFAULT_REGION);
 }
 
 function triggerAlphaSync() {
   const apiKey = env.ALPHA_KNOWLEDGE_API_KEY;
   if (!apiKey) return;
   try {
-    const activities = buildTypedActivities('rct');
+    const activities = buildTypedActivities('rct').filter((activity) => activity.region === env.CALENDAR_DEFAULT_REGION);
     const expertId = env.ALPHA_KNOWLEDGE_EXPERT_ID || '7420';
     const citationURL = env.ALPHA_KNOWLEDGE_CITATION_URL || '';
     alphaSync.sync(activities, apiKey, expertId, citationURL);
@@ -783,9 +795,16 @@ function isExcelFilename(name) {
 app.get('/api/calendar', requireAuthForApi, (req, res) => {
   try {
     const envKey = DEFAULT_ENVIRONMENT;
-    const activities = buildTypedActivities(envKey);
+    let activities = buildTypedActivities(envKey);
+    const region = String(req.query.region || 'all').toUpperCase();
+    const regions = getEnvironmentState(envKey).lastReadSummary?.regions || [...new Set(activities.map((a) => a.region))].map((code) => ({ code, label: csvReader.regionLabel(code) }));
+    if (region !== 'ALL') {
+      if (!regions.some((entry) => entry.code === region)) return res.status(400).json({ error: 'unsupported_region' });
+      activities = activities.filter((activity) => activity.region === region);
+    }
     res.json({
       environment: buildEnvironmentView(envKey),
+      regions,
       activities,
     });
   } catch (err) {
@@ -812,6 +831,13 @@ app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.sing
   }
 
   try {
+    csvReader.createReader().load(getEventCsvDir(), req.file.path);
+  } catch (err) {
+    fs.unlink(req.file.path, () => {});
+    return res.status(503).json({ error: 'csv_source_unavailable', message: err.message });
+  }
+
+  try {
     const uploadPath = getEnvironmentUploadPath(envKey);
     const runtimeEntry = getEnvironmentRuntimeEntry(envKey);
     fs.mkdirSync(path.dirname(uploadPath), { recursive: true });
@@ -822,7 +848,7 @@ app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.sing
     const activities = buildTypedActivities(envKey);
     return res.json({
       ok: true,
-      message: 'Event 表上传成功，活动数据已刷新',
+      message: '名称映射表已更新；活动与排期仍以 RCT CSV 为准',
       file: originalName,
       environment: envKey,
       activities: activities.length,
@@ -874,7 +900,7 @@ server.listen(PORT, '0.0.0.0', async () => {
 
   const loaded = await poll();
   logger.info(loaded ? 'initial_data_loaded' : 'initial_data_unavailable', {
-    source: 'excel',
+    source: 'csv',
     activities: buildTypedActivities(DEFAULT_ENVIRONMENT).length,
   });
 
