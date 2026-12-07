@@ -7,6 +7,7 @@ const env = require('dotenv').parse(fs.readFileSync(path.join(appDir, '.env')));
 async function main() {
   const chunks = []; let size = 0;
   const timer = setTimeout(() => process.exit(1), 90000);
+  timer.unref();
   for await (const chunk of process.stdin) {
     size += chunk.length;
     if (size > 24 * 1024 * 1024) throw new Error('Request too large');

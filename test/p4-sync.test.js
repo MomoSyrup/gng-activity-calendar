@@ -8,6 +8,8 @@ const zlib = require('zlib');
 const XLSX = require('xlsx');
 const { writeRegion } = require('../test-support/csv-fixtures');
 const { createSyncManager, installDataset, activePaths, hash } = require('../lib/p4-sync');
+const { spawn } = require('child_process');
+const { once } = require('events');
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gng-p4-test-'));
@@ -36,6 +38,22 @@ function encoded(value) {
   const bytes = zlib.gzipSync(JSON.stringify(value));
   return { bundle: bytes.toString('base64'), sha256: hash(bytes) };
 }
+test('restricted bridge rejects unsupported actions promptly without waiting for its request timeout', { timeout: 5000 }, async (t) => {
+  const dir = fixture(t);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.copyFileSync(path.join(__dirname, '../scripts/p4-sync-bridge.js'), path.join(dir, 'scripts/p4-sync-bridge.js'));
+  fs.writeFileSync(path.join(dir, '.env'), 'PORT=1\n');
+  const child = spawn(process.execPath, [path.join(dir, 'scripts/p4-sync-bridge.js')], {
+    env: { ...process.env, NODE_PATH: path.join(__dirname, '../node_modules') }, windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let stderr = ''; child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const done = once(child, 'exit');
+  child.stdin.end(JSON.stringify({ action: 'unpermitted' }));
+  const [code] = await done;
+  assert.equal(code, 1); assert.match(stderr, /P4 sync bridge failed/);
+});
 test('P4 dataset changes CSV and names together and preserves the active snapshot on validation failure', (t) => {
   const dir = fixture(t); const value = payload(dir); const data = path.join(dir, 'data');
   const install = (body) => { const input = encoded(body); return installDataset(data, input.bundle, input.sha256); };

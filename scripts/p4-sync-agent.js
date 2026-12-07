@@ -119,7 +119,7 @@ async function main() {
   if (process.argv.includes('--once')) { await tick(config); return; }
   const guard = net.createServer((socket) => socket.end());
   guard.on('error', () => process.exit(0));
-  guard.listen(process.platform === 'win32' ? '\\\\.\\pipe\\gng-calendar-p4-sync-agent' : path.join(os.tmpdir(), 'gng-calendar-p4-sync-agent.sock'));
+  await new Promise((resolve) => guard.listen(process.platform === 'win32' ? '\\\\.\\pipe\\gng-calendar-p4-sync-agent' : path.join(os.tmpdir(), 'gng-calendar-p4-sync-agent.sock'), resolve));
   for (;;) {
     try { await tick(config); } catch { log('connection_failed'); }
     await new Promise((resolve) => setTimeout(resolve, 15000));
