@@ -1,0 +1,98 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const zlib = require('zlib');
+const XLSX = require('xlsx');
+const { writeRegion } = require('../test-support/csv-fixtures');
+const { createSyncManager, installDataset, activePaths, hash } = require('../lib/p4-sync');
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gng-p4-test-'));
+  t.after(() => {
+    assert.equal(path.dirname(dir), os.tmpdir());
+    assert.ok(path.basename(dir).startsWith('gng-p4-test-'));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+function payload(dir, rev = 1) {
+  const csv = path.join(dir, 'input'); writeRegion(csv, 'CN'); writeRegion(csv, 'SG');
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+    [], [], [], ['EventID', 'EventName', ''], ['活动ID', '活动名', '活动备注'], [1, 'TXT_TEST', '同步测试活动'],
+  ]), 'EventSetting');
+  const excel = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const files = Object.fromEntries(fs.readdirSync(csv).map((name) => [name, fs.readFileSync(path.join(csv, name)).toString('base64')]));
+  const manifest = [...Object.keys(files), 'Event.xlsx'].sort().map((name) => ({ name,
+    depot: name === 'Event.xlsx' ? '//KD/Branches/CNSBT/Excel/Event.xlsx' : '//KD/Branches/RCT/Config/' + name, rev }));
+  const revision = hash(JSON.stringify(manifest));
+  manifest.forEach((item) => { item.sha256 = hash(item.name === 'Event.xlsx' ? excel : Buffer.from(files[item.name], 'base64')); });
+  return { version: 2, change: rev, revision, manifest, files, excel: excel.toString('base64') };
+}
+function encoded(value) {
+  const bytes = zlib.gzipSync(JSON.stringify(value));
+  return { bundle: bytes.toString('base64'), sha256: hash(bytes) };
+}
+test('P4 dataset changes CSV and names together and preserves the active snapshot on validation failure', (t) => {
+  const dir = fixture(t); const value = payload(dir); const data = path.join(dir, 'data');
+  const install = (body) => { const input = encoded(body); return installDataset(data, input.bundle, input.sha256); };
+  install(value);
+  const before = activePaths(data);
+  assert.equal(before.regions.length, 2);
+  assert.ok(fs.existsSync(before.csvDir)); assert.ok(fs.existsSync(before.excelPath));
+  for (const bad of [
+    { ...value, files: { ...value.files, '../outside.csv': 'eA==' } },
+    { ...value, excel: Buffer.from('not a workbook').toString('base64') },
+    { ...value, revision: '0'.repeat(64) },
+    { ...value, manifest: value.manifest.slice(1) },
+  ]) {
+    assert.throws(() => install(bad));
+    assert.deepEqual(activePaths(data), before);
+  }
+  const next = install(payload(dir, 2));
+  assert.notEqual(next.directory, before.directory);
+  assert.ok(fs.existsSync(before.excelPath));
+  for (let rev = 3; rev <= 5; rev++) install(payload(dir, rev));
+  assert.equal(fs.readdirSync(path.join(data, 'p4-sync', 'versions')).length, 3);
+});
+test('P4 queue deduplicates requests, recovers expired leases, persists state and reports auth expiry/offline', (t) => {
+  const dir = fixture(t); const data = path.join(dir, 'data');
+  let now = 1000000;
+  const manager = createSyncManager(data, { now: () => now });
+  assert.equal(manager.authorize(''), false);
+  assert.throws(manager.request, /尚未配置/);
+  fs.mkdirSync(path.join(data, 'p4-sync'), { recursive: true });
+  fs.writeFileSync(path.join(data, 'p4-sync', 'agent-token'), 'test-token');
+  assert.equal(manager.authorize('test-token'), true);
+  assert.equal(manager.authorize('错误令牌xxxxxx'), false);
+  manager.request(); manager.request();
+  const first = manager.claim();
+  assert.ok(first.job); assert.equal(manager.claim().job, null);
+  manager.request();
+  const blob = encoded(payload(dir));
+  manager.finish({ id: first.job.id, ...blob });
+  assert.equal(manager.status().status, 'success');
+  assert.equal(manager.claim().job, null);
+  manager.request(); const second = manager.claim();
+  manager.finish({ id: second.job.id, revision: activePaths(data).revision });
+  assert.equal(manager.status().lastSuccessAt, now);
+  now += 300001;
+  const failed = manager.claim();
+  assert.throws(() => manager.finish({ id: failed.job.id, error: 'p4_auth' }), /登录已过期/);
+  assert.equal(manager.status().status, 'failed');
+  assert.equal(manager.status().lastSuccessAt, 1000000);
+  now += 60001; assert.equal(manager.status().agentOnline, false);
+  manager.request(); const expired = manager.claim();
+  now += 600001;
+  assert.equal(manager.status().status, 'failed');
+  const fresh = manager.claim();
+  assert.notEqual(fresh.job.id, expired.job.id);
+  assert.throws(() => manager.finish({ id: expired.job.id, ...blob }), /已过期/);
+  const restarted = createSyncManager(data, { now: () => now });
+  assert.equal(restarted.claim().job, null);
+  restarted.finish({ id: fresh.job.id, revision: activePaths(data).revision });
+  assert.equal(restarted.status().active.change, 1);
+});

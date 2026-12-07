@@ -2843,7 +2843,8 @@ button.change-chip:hover {
   color: var(--text-secondary);
 }
 
-.event-upload-form button {
+.event-upload-form button,
+#p4-sync-button {
   padding: 0.45rem 1rem;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -2855,7 +2856,8 @@ button.change-chip:hover {
   transition: all var(--transition);
 }
 
-.event-upload-form button:disabled {
+.event-upload-form button:disabled,
+#p4-sync-button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }

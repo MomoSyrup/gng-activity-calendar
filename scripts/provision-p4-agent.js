@@ -1,0 +1,25 @@
+'use strict';
+// Run by the existing deployment administrator, never by the restricted agent.
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const appDir = path.resolve(__dirname, '..');
+const publicKey = fs.readFileSync(process.argv[2], 'utf8').trim();
+if (!/^ssh-rsa [A-Za-z0-9+/=]+(?: [^\r\n]+)?$/.test(publicKey)) throw new Error('Invalid agent public key');
+const dir = path.join(appDir, 'data', 'p4-sync');
+fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+const token = path.join(dir, 'agent-token');
+if (!fs.existsSync(token)) fs.writeFileSync(token, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+fs.chmodSync(token, 0o600);
+const sshDir = path.join(os.homedir(), '.ssh');
+fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+const authorized = path.join(sshDir, 'authorized_keys');
+const before = fs.existsSync(authorized) ? fs.readFileSync(authorized, 'utf8') : '';
+const quote = (value) => "'" + value.replace(/'/g, "'\\''") + "'";
+const command = quote(process.execPath) + ' ' + quote(path.join(appDir, 'scripts', 'p4-sync-bridge.js'));
+const line = 'restrict,command="' + command.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '" ' + publicKey.split(' ').slice(0, 2).join(' ') + ' gng-p4-sync-agent';
+const retained = before.split(/\r?\n/).filter((value) => value && !value.endsWith(' gng-p4-sync-agent'));
+fs.writeFileSync(authorized, retained.concat(line).join('\n') + '\n', { mode: 0o600 });
+fs.chmodSync(authorized, 0o600);
+console.log('Restricted P4 agent key installed');

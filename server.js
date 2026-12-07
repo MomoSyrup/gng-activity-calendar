@@ -19,6 +19,7 @@ const appAuth = require('./lib/app-auth');
 const userDirectoryLib = require('./lib/user-directory');
 const logger = require('./lib/logger');
 const packageInfo = require('./package.json');
+const p4SyncLib = require('./lib/p4-sync');
 
 const app = express();
 const server = http.createServer(app);
@@ -49,6 +50,7 @@ const ENVIRONMENT_DEFS = Object.freeze({
 
 fs.mkdirSync(EVENT_UPLOAD_TMP_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
+const p4Sync = p4SyncLib.createSyncManager(DATA_DIR);
 
 envWarnings.forEach((warning) => logger.warn('config_warning', { warning }));
 
@@ -128,6 +130,8 @@ function getEnvironmentUploadPath(envKey) {
 }
 
 function getEnvironmentEventExcelPath(envKey) {
+  const active = p4SyncLib.activePaths(DATA_DIR);
+  if (active) return active.excelPath;
   const entry = getEnvironmentRuntimeEntry(envKey);
   if (entry && entry.eventExcelOverridePath) {
     return entry.eventExcelOverridePath;
@@ -136,6 +140,8 @@ function getEnvironmentEventExcelPath(envKey) {
 }
 
 function getEventCsvDir() {
+  const active = p4SyncLib.activePaths(DATA_DIR);
+  if (active) return active.csvDir;
   return env.EVENT_CSV_DIR || path.join(DATA_DIR, 'config', 'rct');
 }
 
@@ -150,6 +156,7 @@ function buildEnvironmentView(envKey) {
     defaultRegion: env.CALENDAR_DEFAULT_REGION,
     eventExcelPath: getEnvironmentEventExcelPath(envKey),
     eventExcelOverrideActive: !!getEnvironmentRuntimeEntry(envKey).eventExcelOverridePath,
+    nameMappingManagedByP4: !!p4SyncLib.activePaths(DATA_DIR),
     lastReadSummary: envState ? envState.lastReadSummary : null,
   };
 }
@@ -661,6 +668,32 @@ app.get('/api/environment-config', requireAuthForApi, (req, res) => {
   });
 });
 
+app.get('/api/p4-sync', requireAuthForApi, (_req, res) => {
+  res.set('Cache-Control', 'no-store').json(p4Sync.status());
+});
+app.post('/api/p4-sync', requireAuthForApi, requireDataManager, requireRctEnvironment, (_req, res) => {
+  try { res.status(202).json(p4Sync.request()); }
+  catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+// A restricted SSH command talks to this loopback-only, scoped-token endpoint.
+app.post('/api/p4-sync/agent/:action', (req, res, next) => {
+  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (!local || !p4Sync.authorize(req.get('X-P4-Agent-Token'))) return res.status(403).json({ error: 'forbidden' });
+  next();
+}, express.json({ limit: '24mb' }), async (req, res) => {
+  try {
+    if (req.params.action === 'claim') return res.json(p4Sync.claim());
+    if (req.params.action !== 'finish') return res.status(404).json({ error: 'unknown_action' });
+    const result = p4Sync.finish(req.body || {});
+    if (!await pollEnvironment(DEFAULT_ENVIRONMENT)) throw new Error('线上读取失败，请检查诊断信息');
+    io.emit('p4-sync:update');
+    res.json(result);
+  } catch (error) {
+    io.emit('p4-sync:update');
+    res.status(error.status || 400).json({ error: error.message });
+  }
+});
+
 app.get('/api/admin/users', requireAuthForApi, requireUserManager, (_req, res) => {
   res.json({
     users: userDirectory.listUsers(),
@@ -814,6 +847,10 @@ app.get('/api/calendar', requireAuthForApi, (req, res) => {
 });
 
 app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.single('eventFile'), requireRctEnvironment, async (req, res) => {
+  if (p4SyncLib.activePaths(DATA_DIR)) {
+    if (req.file) fs.unlinkSync(req.file.path);
+    return res.status(409).json({ error: '名称映射已由 P4 同步管理，请提交 CNSBT Excel 后点击立即同步' });
+  }
   const envKey = DEFAULT_ENVIRONMENT;
   if (!req.file) return res.status(400).json({ error: '请先选择 Event.xlsx 文件' });
 

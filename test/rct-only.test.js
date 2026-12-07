@@ -95,6 +95,15 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
   }
   assert.match(logs, /initial_data_unavailable/);
 
+  await t.test('P4 manual sync requires admin and the agent endpoint rejects unscoped callers', async () => {
+    assert.equal((await fetch(base + '/api/p4-sync', { method: 'POST' })).status, 401);
+    assert.equal((await request('/api/p4-sync', { method: 'POST' }, 'viewer@example.invalid')).status, 403);
+    assert.equal((await request('/api/p4-sync', { method: 'POST' })).status, 503);
+    assert.equal((await request('/api/p4-sync/agent/claim', { method: 'POST' })).status, 403);
+    const status = await (await request('/api/p4-sync')).json();
+    assert.equal(status.enabled, false);
+  });
+
   await t.test('ignores legacy Sheets configuration and snapshots without requiring Sheets credentials', async () => {
     const response = await request('/api/calendar');
     assert.equal(response.status, 200);
@@ -217,6 +226,40 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     assert.deepEqual((await (await request('/api/calendar')).json()).activities, []);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'activity-snapshot-rct-csv.json'))), []);
     assert.equal((await request('/readyz')).status, 200);
+  });
+
+  await t.test('P4 agent installs a complete snapshot live, rejects invalid uploads and retains it after restart', async () => {
+    const { hash } = require('../lib/p4-sync');
+    const zlib = require('zlib');
+    const csv = path.join(fixture, 'p4-input'); writeRegion(csv, 'CN'); writeRegion(csv, 'SG');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[], [], [], ['EventID', 'EventName', ''], ['活动ID', '活动名', '活动备注'], [1, 'P4_NAME', 'P4 同步活动']]), 'EventSetting');
+    const excel = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const files = Object.fromEntries(fs.readdirSync(csv).map((name) => [name, fs.readFileSync(path.join(csv, name)).toString('base64')]));
+    const manifest = [...Object.keys(files), 'Event.xlsx'].sort().map((name) => ({ name, depot: name === 'Event.xlsx' ? '//KD/Branches/CNSBT/Excel/Event.xlsx' : '//KD/Branches/RCT/Config/' + name, rev: 1 }));
+    const revision = hash(JSON.stringify(manifest));
+    manifest.forEach((item) => { item.sha256 = hash(item.name === 'Event.xlsx' ? excel : Buffer.from(files[item.name], 'base64')); });
+    const bundle = zlib.gzipSync(JSON.stringify({ version: 2, change: 123, revision, manifest, files, excel: excel.toString('base64') }));
+    fs.mkdirSync(path.join(dataDir, 'p4-sync'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'p4-sync', 'agent-token'), 'isolated-agent-token');
+    const agentRequest = (action, body) => fetch(base + '/api/p4-sync/agent/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-P4-Agent-Token': 'isolated-agent-token' }, body: JSON.stringify(body || {}) });
+    assert.equal((await request('/api/p4-sync', { method: 'POST' })).status, 202);
+    const claim = await (await agentRequest('claim')).json();
+    assert.equal((await agentRequest('finish', { id: claim.job.id, bundle: bundle.toString('base64'), sha256: hash(bundle) })).status, 200);
+    let calendar = await (await request('/api/calendar')).json();
+    assert.equal(calendar.activities.length, 2);
+    assert.equal(calendar.activities[0].name, 'P4 同步活动');
+    assert.equal(calendar.environment.nameMappingManagedByP4, true);
+    assert.equal((await (await request('/healthz')).json()).usingSnapshot, false);
+    await request('/api/p4-sync', { method: 'POST' });
+    const badClaim = await (await agentRequest('claim')).json();
+    assert.equal((await agentRequest('finish', { id: badClaim.job.id, bundle: 'eA==', sha256: 'bad' })).status, 400);
+    assert.equal((await (await request('/api/calendar')).json()).activities.length, 2);
+    const exited = once(child, 'exit'); child.kill(); await exited; await launch();
+    calendar = await (await request('/api/calendar')).json();
+    assert.equal(calendar.activities.length, 2);
+    assert.equal(calendar.activities[0].name, 'P4 同步活动');
+    assert.equal((await (await request('/api/p4-sync')).json()).active.change, 123);
   });
 
 });

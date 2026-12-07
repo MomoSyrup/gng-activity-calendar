@@ -727,6 +727,9 @@
   }
 
   function renderEnvironmentConfigPanel() {
+    var syncButton = document.getElementById('p4-sync-button');
+    if (syncButton) syncButton.dataset.allowed = String(canManageData());
+    if (window.GngP4Sync) window.GngP4Sync.refresh();
     if (!environmentConfigSummaryEl) return;
     var info = state.environmentConfig && state.environmentConfig.environment;
     environmentConfigSummaryEl.textContent = info
@@ -742,11 +745,17 @@
     var fileInput = document.getElementById('event-file-input');
     var submitBtn = form.querySelector('button[type="submit"]');
     var status = document.getElementById('event-upload-status');
-    var allowDataChanges = canManageData();
+    var p4Managed = !!(state.environmentConfig && state.environmentConfig.environment && state.environmentConfig.environment.nameMappingManagedByP4);
+    var uploadPanel = form.closest('.event-upload-panel');
+    if (uploadPanel) uploadPanel.classList.toggle('event-upload-panel-priority', !p4Managed);
+    var allowDataChanges = canManageData() && !p4Managed;
 
     if (fileInput) fileInput.disabled = !allowDataChanges;
     if (submitBtn) submitBtn.disabled = !allowDataChanges;
-    if (status && !allowDataChanges && !status.textContent) {
+    if (status && p4Managed) {
+      status.textContent = '名称映射已由 P4 管理。请提交 CNSBT Excel 后点击“立即同步 P4”。';
+      status.className = 'upload-status';
+    } else if (status && !allowDataChanges && !status.textContent) {
       status.textContent = 'Read-only: only admins and the owner can upload Event.xlsx files.';
       status.className = 'upload-status';
     } else if (status && allowDataChanges && /^Read-only:/.test(status.textContent || '')) {
