@@ -4,57 +4,38 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validateEnv } = require('../config/env');
 
-function createBaseEnv() {
-  return {
-    GOOGLE_CLIENT_ID: 'client-id',
-    GOOGLE_CLIENT_SECRET: 'client-secret',
-    GOOGLE_REFRESH_TOKEN: 'refresh-token',
-    GOOGLE_SHEET_ID: 'sheet-id',
-  };
-}
-
-test('validateEnv accepts the minimum supported configuration', () => {
-  const { env, warnings } = validateEnv(createBaseEnv());
-
+test('Excel-only mode starts without Google credentials', () => {
+  const { env, warnings } = validateEnv({});
   assert.equal(env.PORT, 3000);
   assert.equal(env.POLL_INTERVAL, 30000);
+  assert.equal(env.GOOGLE_LOGIN_ENABLED, false);
   assert.deepEqual(warnings, []);
 });
 
-test('validateEnv allows runtime-managed Google Sheet IDs', () => {
-  const runtimeManagedEnv = createBaseEnv();
-  delete runtimeManagedEnv.GOOGLE_SHEET_ID;
-
-  const { env, warnings } = validateEnv(runtimeManagedEnv);
-
-  assert.equal(env.GOOGLE_SHEET_ID, '');
+test('retired Sheets credentials and proxy configuration are ignored', () => {
+  const { env, warnings } = validateEnv({ GOOGLE_SHEET_ID: 'your_google_sheet_id_here', GOOGLE_API_PROXY: 'https://retired.invalid' });
+  assert.equal('GOOGLE_SHEET_ID' in env, false);
+  assert.equal('GOOGLE_API_PROXY' in env, false);
   assert.deepEqual(warnings, []);
 });
 
 test('validateEnv rejects partial SeaTalk configuration', () => {
-  assert.throws(
-    () => validateEnv({ ...createBaseEnv(), SEATALK_APP_ID: 'seatalk-app' }),
-    /SeaTalk bot integration requires/
-  );
+  assert.throws(() => validateEnv({ SEATALK_APP_ID: 'seatalk-app' }), /SeaTalk bot integration requires/);
 });
 
-test('validateEnv warns when a Google proxy key is missing', () => {
-  const { warnings } = validateEnv({
-    ...createBaseEnv(),
-    GOOGLE_API_PROXY: 'https://proxy.example.com',
-  });
-
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /GOOGLE_API_PROXY_KEY/);
+test('Google login requires both a client ID and a session secret', () => {
+  for (const extra of [{}, { GOOGLE_LOGIN_CLIENT_ID: 'client' }, { APP_SESSION_SECRET: 'secret' }]) {
+    assert.throws(() => validateEnv({ GOOGLE_LOGIN_ENABLED: 'true', ...extra }), /Google login requires/);
+  }
 });
 
-test('validateEnv rejects partial Google login configuration when enabled', () => {
-  assert.throws(
-    () => validateEnv({
-      ...createBaseEnv(),
-      GOOGLE_LOGIN_ENABLED: 'true',
-      GOOGLE_LOGIN_CLIENT_ID: 'google-login-client',
-    }),
-    /Google login requires/
-  );
+test('Google login works independently of Sheets OAuth credentials', () => {
+  const { env } = validateEnv({ GOOGLE_LOGIN_ENABLED: 'true', GOOGLE_LOGIN_CLIENT_ID: 'client', APP_SESSION_SECRET: 'secret' });
+  assert.equal(env.GOOGLE_LOGIN_CLIENT_ID, 'client');
+  assert.equal(env.GOOGLE_LOGIN_ENABLED, true);
+});
+
+test('legacy Google client ID remains a login-only fallback', () => {
+  const { env } = validateEnv({ GOOGLE_LOGIN_ENABLED: 'true', GOOGLE_CLIENT_ID: 'legacy-client', APP_SESSION_SECRET: 'secret' });
+  assert.equal(env.GOOGLE_LOGIN_CLIENT_ID, 'legacy-client');
 });

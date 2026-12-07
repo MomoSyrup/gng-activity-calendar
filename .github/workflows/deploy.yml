@@ -107,7 +107,7 @@ jobs:
 
           ssh -i ~/.ssh/id_ed25519 -p "${SERVER_PORT}" \
             "${SERVER_USER}@${SERVER_HOST}" \
-            "APP_DIR='${SERVER_APP_DIR}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
+            "APP_DIR='${SERVER_APP_DIR}' RELEASE_REV='${GITHUB_SHA}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
             < ops/deploy.sh
 
       - name: Clean Up SSH Key

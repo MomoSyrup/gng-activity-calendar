@@ -74,14 +74,7 @@ function validateEnv(source) {
       NODE_ENV: readString(source, 'NODE_ENV', { defaultValue: 'development' }),
       PORT: readInteger(source, 'PORT', { defaultValue: 3000, min: 1, max: 65535 }),
       POLL_INTERVAL: readInteger(source, 'POLL_INTERVAL', { defaultValue: 30000, min: 30000 }),
-      GOOGLE_CLIENT_ID: readString(source, 'GOOGLE_CLIENT_ID', { required: true }),
-      GOOGLE_CLIENT_SECRET: readString(source, 'GOOGLE_CLIENT_SECRET', { required: true }),
-      GOOGLE_REFRESH_TOKEN: readString(source, 'GOOGLE_REFRESH_TOKEN', { required: true }),
-      GOOGLE_SHEET_ID: readString(source, 'GOOGLE_SHEET_ID'),
-      GOOGLE_SHEET_ID_2: readString(source, 'GOOGLE_SHEET_ID_2'),
       EVENT_EXCEL_PATH: readString(source, 'EVENT_EXCEL_PATH'),
-      GOOGLE_API_PROXY: readString(source, 'GOOGLE_API_PROXY'),
-      GOOGLE_API_PROXY_KEY: readString(source, 'GOOGLE_API_PROXY_KEY'),
       CALENDAR_PUBLIC_URL: readString(source, 'CALENDAR_PUBLIC_URL'),
       HTTPS_PROXY: readString(source, 'HTTPS_PROXY') || readString(source, 'https_proxy'),
       HTTP_PROXY: readString(source, 'HTTP_PROXY') || readString(source, 'http_proxy'),
@@ -123,14 +116,6 @@ function validateEnv(source) {
     warnings.push('SEATALK_GROUP_ID is set but SEATALK_SIGNING_SECRET is missing; internal push endpoints will reject requests.');
   }
 
-  if (env && env.GOOGLE_SHEET_ID === 'your_google_sheet_id_here') {
-    errors.push('GOOGLE_SHEET_ID is still using the placeholder value from .env.example');
-  }
-
-  if (hasValue(source.GOOGLE_API_PROXY) && !hasValue(source.GOOGLE_API_PROXY_KEY)) {
-    warnings.push('GOOGLE_API_PROXY is set without GOOGLE_API_PROXY_KEY; proxied Google API requests may be rejected.');
-  }
-
   if (
     (hasValue(source.ALPHA_KNOWLEDGE_EXPERT_ID) || hasValue(source.ALPHA_KNOWLEDGE_CITATION_URL)) &&
     !hasValue(source.ALPHA_KNOWLEDGE_API_KEY)
@@ -139,15 +124,9 @@ function validateEnv(source) {
   }
 
   if (env && env.GOOGLE_LOGIN_ENABLED) {
-    validateCompleteFeature(
-      source,
-      'Google login',
-      [
-        'GOOGLE_LOGIN_CLIENT_ID',
-        'APP_SESSION_SECRET',
-      ],
-      errors
-    );
+    if (!env.GOOGLE_LOGIN_CLIENT_ID || !env.APP_SESSION_SECRET) {
+      errors.push('Google login requires GOOGLE_LOGIN_CLIENT_ID and APP_SESSION_SECRET');
+    }
   }
 
   if (errors.length > 0) {

@@ -28,7 +28,7 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     fs.rmSync(fixture, { recursive: true, force: true });
   });
 
-  for (const file of ['server.js', 'parser.js', 'excel-reader.js', 'seatalk-bot.js', 'alpha-knowledge-sync.js', 'package.json']) {
+  for (const file of ['server.js', 'excel-reader.js', 'seatalk-bot.js', 'alpha-knowledge-sync.js', 'package.json']) {
     fs.copyFileSync(path.join(root, file), path.join(fixture, file));
   }
   for (const dir of ['config', 'lib', 'shared', 'public']) {
@@ -39,7 +39,7 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
   const configPath = path.join(dataDir, 'environment-config.json');
   const rct = {
     eventExcelOverridePath: path.join(fixture, 'missing-rct.xlsx'),
-    primarySheetSources: [],
+    primarySheetSources: [{ spreadsheetId: 'retired-sheet', worksheet: 'retired' }],
     includeConfigSource: false,
     configSource: {},
   };
@@ -59,18 +59,28 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
   const secret = randomBytes(32).toString('hex');
   // Only OS-level variables are inherited; no real credentials or integrations.
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|windir|temp|tmp|home|userprofile)$/i.test(key)));
-  child = spawn(process.execPath, ['server.js'], {
+  const launchOptions = {
     cwd: fixture,
     env: {
       ...childEnv, NODE_PATH: path.join(root, 'node_modules'), PORT: String(port),
-      GOOGLE_CLIENT_ID: 'fixture', GOOGLE_CLIENT_SECRET: 'fixture', GOOGLE_REFRESH_TOKEN: 'fixture',
       GOOGLE_LOGIN_ENABLED: 'true', GOOGLE_LOGIN_CLIENT_ID: 'fixture',
       APP_SESSION_SECRET: secret, APP_OWNER_EMAILS: 'owner@example.invalid',
     },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-  });
-  child.stdout.on('data', (chunk) => { logs += chunk; });
-  child.stderr.on('data', (chunk) => { logs += chunk; });
+  };
+  async function launch() {
+    logs = '';
+    child = spawn(process.execPath, ['server.js'], launchOptions);
+    child.stdout.on('data', (chunk) => { logs += chunk; });
+    child.stderr.on('data', (chunk) => { logs += chunk; });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (/initial_data_(loaded|unavailable)/.test(logs)) return;
+      assert.equal(child.exitCode, null, logs);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.fail('Server startup timed out: ' + logs);
+  }
+  await launch();
   const base = `http://127.0.0.1:${port}`;
   async function request(route, options = {}, email = 'owner@example.invalid') {
     const token = appAuth.createSignedToken({ sub: email, email, exp: Date.now() + 60000 }, secret);
@@ -80,22 +90,22 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
       signal: AbortSignal.timeout(5000),
     });
   }
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (logs.includes('initial_data_loaded')) break;
-    assert.equal(child.exitCode, null, logs);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.match(logs, /initial_data_loaded/);
+  assert.match(logs, /initial_data_unavailable/);
 
-  await t.test('loads only the RCT snapshot and reports only RCT health', async () => {
+  await t.test('ignores legacy Sheets configuration and snapshots without requiring Sheets credentials', async () => {
     const response = await request('/api/calendar');
     assert.equal(response.status, 200);
     const calendar = await response.json();
     assert.equal(calendar.environment.key, 'rct');
-    assert.deepEqual(calendar.activities, rctActivities);
+    assert.deepEqual(calendar.activities, []);
+    assert.equal(calendar.environment.source, 'excel');
+    assert.equal('primarySheetSources' in calendar.environment, false);
     const health = await (await request('/healthz')).json();
-    assert.deepEqual(health.snapshotActivities, { rct: 1 });
-    assert.deepEqual(health.cachedSheetCount, { rct: 0 });
+    assert.deepEqual(health.snapshotActivities, { rct: 0 });
+    assert.equal(health.dataSource, 'excel');
+    assert.equal(health.initialLoadComplete, false);
+    assert.ok(health.lastPollError);
+    assert.equal((await request('/readyz')).status, 503);
     assert.doesNotMatch(logs, /must-not-read-dev|"environment":"dev"/);
     assert.equal((await request('/api/calendar?env=rct')).status, 200);
   });
@@ -122,15 +132,13 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     assert.equal((await request('/api/event-upload', { method: 'POST' }, 'reader@example.invalid')).status, 403);
   });
 
-  await t.test('saves only RCT configuration when upgrading a legacy dual-environment config', async () => {
+  await t.test('rejects retired Sheets configuration and raw data APIs', async () => {
     const response = await request('/api/environment-config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ primarySheetSources: [], includeConfigSource: false, configSource: {} }),
     });
-    assert.equal(response.status, 200);
-    const saved = JSON.parse(fs.readFileSync(configPath));
-    assert.deepEqual(Object.keys(saved.environments), ['rct']);
-    assert.equal(saved.environments.rct.eventExcelOverridePath, rct.eventExcelOverridePath);
+    assert.equal(response.status, 410);
+    assert.equal((await request('/api/data')).status, 410);
   });
 
   await t.test('uploads target RCT and a multipart DEV selector cannot overwrite it', async () => {
@@ -142,6 +150,14 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     const response = await request('/api/event-upload', { method: 'POST', body: form });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).environment, 'rct');
+    const calendar = await (await request('/api/calendar')).json();
+    assert.equal(calendar.activities.length, 1);
+    assert.equal(calendar.activities[0].eventId, 1);
+    assert.equal(calendar.activities[0].source, 'Event.xlsx');
+    const saved = JSON.parse(fs.readFileSync(configPath));
+    assert.deepEqual(Object.keys(saved.environments), ['rct']);
+    assert.deepEqual(Object.keys(saved.environments.rct), ['eventExcelOverridePath']);
+    assert.equal((await request('/readyz')).status, 200);
     const uploadPath = path.join(dataDir, 'uploads', 'rct-Event.xlsx');
     assert.deepEqual(fs.readFileSync(uploadPath), bytes);
     const before = fs.readFileSync(configPath, 'utf8');
@@ -154,4 +170,42 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     assert.equal(fs.readFileSync(path.join(dataDir, 'activity-snapshot-dev.json'), 'utf8'), devSnapshot);
     assert.equal(fs.existsSync(path.join(dataDir, 'uploads', 'dev-Event.xlsx')), false);
   });
+  await t.test('invalid workbooks cannot replace the current RCT file or activities', async () => {
+    const uploadPath = path.join(dataDir, 'uploads', 'rct-Event.xlsx');
+    const before = fs.readFileSync(uploadPath);
+    const invalid = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(invalid, XLSX.utils.aoa_to_sheet([['unrelated']]), 'WrongSheet');
+    const form = new FormData();
+    form.append('eventFile', new Blob([XLSX.write(invalid, { type: 'buffer', bookType: 'xlsx' })]), 'Event.xlsx');
+    assert.equal((await request('/api/event-upload', { method: 'POST', body: form })).status, 400);
+    assert.deepEqual(fs.readFileSync(uploadPath), before);
+    assert.equal((await (await request('/api/calendar')).json()).activities.length, 1);
+  });
+
+  await t.test('restart without Excel uses only the new Excel snapshot and reports degradation', async () => {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    fs.renameSync(path.join(dataDir, 'uploads', 'rct-Event.xlsx'), path.join(dataDir, 'uploads', 'previous-Event.xlsx'));
+    await launch();
+    const calendar = await (await request('/api/calendar')).json();
+    assert.equal(calendar.activities.length, 1);
+    assert.equal(calendar.activities[0].source, 'Event.xlsx');
+    const health = await (await request('/healthz')).json();
+    assert.equal(health.usingSnapshot, true);
+    assert.ok(health.lastPollError);
+    assert.equal((await request('/readyz')).status, 200);
+  });
+
+  await t.test('a valid empty workbook clears activities and persists an empty Excel snapshot', async () => {
+    const empty = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(empty, XLSX.utils.aoa_to_sheet([['Event ID']]), 'EventSetting');
+    const form = new FormData();
+    form.append('eventFile', new Blob([XLSX.write(empty, { type: 'buffer', bookType: 'xlsx' })]), 'Event.xlsx');
+    assert.equal((await request('/api/event-upload', { method: 'POST', body: form })).status, 200);
+    assert.deepEqual((await (await request('/api/calendar')).json()).activities, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'activity-snapshot-rct-excel.json'))), []);
+    assert.equal((await request('/readyz')).status, 200);
+  });
+
 });

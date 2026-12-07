@@ -28,14 +28,6 @@
   var authCardEl = document.getElementById('auth-card');
   var inspectionNavEl = document.getElementById('inspection-nav');
   var environmentConfigSummaryEl = document.getElementById('environment-config-summary');
-  var rctSheetConfigEl = document.getElementById('rct-sheet-config');
-  var rctPrimarySheetIdsEl = document.getElementById('rct-primary-sheet-ids');
-  var rctConfigSheetIdEl = document.getElementById('rct-config-sheet-id');
-  var rctCalendarSheetNameEl = document.getElementById('rct-calendar-sheet-name');
-  var rctConfigSheetNameEl = document.getElementById('rct-config-sheet-name');
-  var rctIncludeConfigSourceEl = document.getElementById('rct-include-config-source');
-  var rctSheetConfigSaveEl = document.getElementById('rct-sheet-config-save');
-  var rctSheetConfigStatusEl = document.getElementById('rct-sheet-config-status');
   var environmentReadDebugSummaryEl = document.getElementById('environment-read-debug-summary');
   var environmentReadDebugEl = document.getElementById('environment-read-debug');
   var userAdminSummaryEl = document.getElementById('user-admin-summary');
@@ -225,7 +217,6 @@
     initDrawer();
     initInspectionNav();
     initEventUploadPanel();
-    initEnvironmentConfigPanel();
     initUserAdminPanel();
 
     renderTabs();
@@ -721,85 +712,12 @@
     });
   }
 
-  function initEnvironmentConfigPanel() {
-    if (rctPrimarySheetIdsEl) {
-      rctPrimarySheetIdsEl.placeholder = 'One source per line: spreadsheetId|worksheetName|block-or-gantt';
-    }
-    if (rctConfigSheetIdEl) {
-      rctConfigSheetIdEl.placeholder = 'Spreadsheet ID for config worksheets';
-    }
-    if (rctCalendarSheetNameEl) {
-      rctCalendarSheetNameEl.placeholder = 'Default: 1.0 event calendar';
-    }
-    if (rctConfigSheetNameEl) {
-      rctConfigSheetNameEl.placeholder = 'Default: 活动配置';
-    }
-    if (!rctSheetConfigSaveEl) return;
-    rctSheetConfigSaveEl.addEventListener('click', function () {
-      saveEnvironmentConfig();
-    });
-  }
-
   function renderEnvironmentConfigPanel() {
     if (!environmentConfigSummaryEl) return;
-    var config = state.environmentConfig;
-    if (!config || !config.environment) {
-      environmentConfigSummaryEl.textContent = 'Loading RCT source settings...';
-      if (rctSheetConfigEl) rctSheetConfigEl.hidden = false;
-      renderEventUploadAccess();
-      return;
-    }
-
-    var info = config.environment;
-    var summary = 'RCT uses Google Sheets + Event.xlsx';
-    summary += '. Current Event path: ' + (info.eventExcelPath || 'not set');
-    if (info.eventExcelOverrideActive) summary += ' (manual upload override active)';
-    environmentConfigSummaryEl.textContent = summary;
-
-    if (rctSheetConfigEl) rctSheetConfigEl.hidden = false;
-    if (rctPrimarySheetIdsEl) {
-      rctPrimarySheetIdsEl.value = Array.isArray(info.primarySheetSources)
-        ? info.primarySheetSources.map(function (source) {
-          return [
-            source.spreadsheetId || '',
-            source.worksheet || '',
-            source.mode || 'block',
-          ].join('|');
-        }).join('\n')
-        : '';
-    }
-    if (rctConfigSheetIdEl) {
-      rctConfigSheetIdEl.value = info.configSource && info.configSource.spreadsheetId ? info.configSource.spreadsheetId : '';
-    }
-    if (rctCalendarSheetNameEl) {
-      rctCalendarSheetNameEl.value = info.configSource && info.configSource.calendarWorksheet
-        ? info.configSource.calendarWorksheet
-        : '1.0 event calendar';
-    }
-    if (rctConfigSheetNameEl) {
-      rctConfigSheetNameEl.value = info.configSource && info.configSource.configWorksheet
-        ? info.configSource.configWorksheet
-        : '活动配置';
-    }
-    if (rctIncludeConfigSourceEl) {
-      rctIncludeConfigSourceEl.checked = info.includeConfigSource !== false;
-    }
-
-
-    var allowDataChanges = canManageData();
-    if (rctPrimarySheetIdsEl) rctPrimarySheetIdsEl.disabled = !allowDataChanges;
-    if (rctConfigSheetIdEl) rctConfigSheetIdEl.disabled = !allowDataChanges;
-    if (rctCalendarSheetNameEl) rctCalendarSheetNameEl.disabled = !allowDataChanges;
-    if (rctConfigSheetNameEl) rctConfigSheetNameEl.disabled = !allowDataChanges;
-    if (rctIncludeConfigSourceEl) rctIncludeConfigSourceEl.disabled = !allowDataChanges;
-    if (rctSheetConfigSaveEl) rctSheetConfigSaveEl.disabled = !allowDataChanges;
-    if (rctSheetConfigStatusEl && !allowDataChanges && !rctSheetConfigStatusEl.textContent) {
-      rctSheetConfigStatusEl.textContent = 'Read-only: only admins and the owner can update Google Sheet sources.';
-      rctSheetConfigStatusEl.className = 'upload-status';
-    } else if (rctSheetConfigStatusEl && allowDataChanges && /^Read-only:/.test(rctSheetConfigStatusEl.textContent || '')) {
-      rctSheetConfigStatusEl.textContent = '';
-    }
-
+    var info = state.environmentConfig && state.environmentConfig.environment;
+    environmentConfigSummaryEl.textContent = info
+      ? 'RCT 活动仅来自 Event.xlsx。当前文件：' + (info.eventExcelPath || '未配置') + (info.eventExcelOverrideActive ? '（已使用手动上传文件）' : '')
+      : '正在读取 RCT Excel 数据源信息…';
     renderEnvironmentReadDebug(info);
     renderEventUploadAccess();
   }
@@ -824,57 +742,17 @@
 
   function renderEnvironmentReadDebug(info) {
     if (!environmentReadDebugSummaryEl || !environmentReadDebugEl) return;
-    var readSummary = info && info.lastReadSummary ? info.lastReadSummary : null;
-    if (!readSummary) {
-      environmentReadDebugSummaryEl.textContent = 'Waiting for the latest read summary...';
-      environmentReadDebugEl.innerHTML = '';
-      return;
-    }
-
-    environmentReadDebugSummaryEl.textContent =
-      'Primary rows: ' + String(readSummary.primaryRowCount || 0) +
-      ' | Config calendar rows: ' + String(readSummary.configCalendarRowCount || 0) +
-      ' | Config activity rows: ' + String(readSummary.configRowCount || 0) +
-      ' | Event settings: ' + String(readSummary.eventSettingsCount || 0);
-
-    var html = '';
-    html += '<div class="environment-read-debug-card">';
-    html += '<h4>Event.xlsx</h4>';
-    html += '<p>Path: ' + escapeHtml(readSummary.eventExcelPath || 'not set') + '</p>';
-    html += '<p>Loaded EventSetting rows: ' + escapeHtml(String(readSummary.eventSettingsCount || 0)) + '</p>';
-    html += '</div>';
-
-    var primarySources = Array.isArray(readSummary.primarySources) ? readSummary.primarySources : [];
-    if (primarySources.length === 0) {
-      html += '<div class="environment-read-debug-card"><h4>Primary Sources</h4><p>No Google Sheets were read for this environment.</p></div>';
-    } else {
-      primarySources.forEach(function (source, index) {
-        html += '<div class="environment-read-debug-card">';
-        html += '<h4>Primary Source ' + escapeHtml(String(index + 1)) + '</h4>';
-        html += '<p>Spreadsheet ID: ' + escapeHtml(source.spreadsheetId || '') + '</p>';
-        var requestedSheets = Array.isArray(source.requestedSheets) ? source.requestedSheets : [];
-        html += '<p>Requested worksheets: ' + escapeHtml(requestedSheets.map(function (entry) {
-          return (entry.worksheet || '') + ' [' + (entry.mode || 'block') + ']';
-        }).join(', ') || '(none)') + '</p>';
-        html += '<p>Fetched worksheets: ' + escapeHtml((source.sheetNames || []).join(', ') || '(none)') + '</p>';
-        html += '<p>Total rows read: ' + escapeHtml(String(source.rowCount || 0)) + '</p>';
-        html += '</div>';
-      });
-    }
-
-    html += '<div class="environment-read-debug-card">';
-    html += '<h4>Config Source</h4>';
-    if (readSummary.includeConfigSource === false) {
-      html += '<p>Config source merge is disabled.</p>';
-    } else if (!readSummary.configSource || !readSummary.configSource.spreadsheetId) {
-      html += '<p>No config spreadsheet is configured.</p>';
-    } else {
-      html += '<p>Spreadsheet ID: ' + escapeHtml(readSummary.configSource.spreadsheetId || '') + '</p>';
-      html += '<p>Calendar worksheet: ' + escapeHtml(readSummary.configSource.calendarWorksheet || '') + ' (' + escapeHtml(String(readSummary.configCalendarRowCount || 0)) + ' rows)</p>';
-      html += '<p>Config worksheet: ' + escapeHtml(readSummary.configSource.configWorksheet || '') + ' (' + escapeHtml(String(readSummary.configRowCount || 0)) + ' rows)</p>';
+    var summary = info && info.lastReadSummary;
+    environmentReadDebugSummaryEl.textContent = summary
+      ? '已读取 ' + String(summary.eventSettingsCount || 0) + ' 条 EventSetting 配置'
+      : '尚未成功读取 Event.xlsx，请检查文件路径或上传有效文件。';
+    var html = '<div class="environment-read-debug-card"><h4>Event.xlsx</h4>';
+    html += '<p>文件：' + escapeHtml(info && info.eventExcelPath || '未配置') + '</p>';
+    if (summary) html += '<p>最近读取：' + escapeHtml(formatRelativeTime(summary.readAt)) + '</p>';
+    if (state.health.healthz && state.health.healthz.lastPollError) {
+      html += '<p>读取失败：' + escapeHtml(state.health.healthz.lastPollError) + '</p>';
     }
     html += '</div>';
-
     environmentReadDebugEl.innerHTML = html;
   }
 
@@ -1242,7 +1120,7 @@
       setStatus('disconnected', '已断开，重连中…');
     });
 
-    socketClient.on('sheet:update', function () {
+    socketClient.on('calendar:update', function () {
       refreshAllData('socket');
     });
   }
@@ -1417,18 +1295,13 @@
         ? healthPayload.snapshotActivities.rct || 0
         : healthPayload.snapshotActivities || 0
     );
-    var cachedSheetCount = Number(
-      healthPayload.cachedSheetCount && typeof healthPayload.cachedSheetCount === 'object'
-        ? healthPayload.cachedSheetCount.rct || 0
-        : healthPayload.cachedSheetCount || 0
-    );
 
     var cards = [
       {
         className: ready ? 'ok' : 'warn',
         title: '\u6570\u636e\u5c31\u7eea',
         value: ready ? '\u5df2\u5c31\u7eea' : '\u51c6\u5907\u4e2d',
-        meta: ready ? '\u9996\u8f6e\u62c9\u53d6\u5df2\u5b8c\u6210' : '\u7b49\u5f85\u9996\u8f6e\u6570\u636e\u5b8c\u6210',
+        meta: healthPayload.usingSnapshot ? 'Excel 读取失败，使用历史快照' : (ready ? 'Excel 数据已加载' : '请配置或上传 Event.xlsx'),
       },
       {
         className: pollHealthy ? 'ok' : 'warn',
@@ -1440,7 +1313,7 @@
         className: snapshotCount > 0 ? 'ok' : 'warn',
         title: '\u5feb\u7167\u515c\u5e95',
         value: snapshotCount + ' \u6761\u6d3b\u52a8',
-        meta: '\u7f13\u5b58\u8868\u6570 ' + cachedSheetCount + '\uff0c\u95f4\u9694 ' + formatPollInterval(healthPayload.pollIntervalMs),
+        meta: (healthPayload.usingSnapshot ? '当前使用上次成功读取的 Excel 快照，' : '数据源 Event.xlsx，') + '检查间隔 ' + formatPollInterval(healthPayload.pollIntervalMs),
       },
       {
         className: 'neutral',
@@ -1961,7 +1834,7 @@
       });
       html += '</div>';
     } else {
-      html += '<div class="activity-rewards empty"><span class="rewards-label">奖励</span><span class="reward-empty">当前没有奖励配置</span></div>';
+      html += '<div class="activity-rewards empty"><span class="rewards-label">奖励</span><span class="reward-empty">当前未读取奖励数据</span></div>';
     }
 
     if (anomalies.length > 0) {
@@ -2071,7 +1944,7 @@
       { title: '活动总量', value: stats.total, meta: '当前筛选范围内的活动总数', quickView: 'all', targetTab: '__calendar__' },
       { title: '进行中', value: stats.statusCounts.active, meta: '适合查看当前在线活动压力', quickView: 'active', targetTab: '__calendar__' },
       { title: '未来 14 天', value: stats.cadence.next14, meta: '未来两周将开启的活动数', quickView: 'upcoming', targetTab: '__upcoming__' },
-      { title: '奖励覆盖率', value: stats.coverage.rewards.pct + '%', meta: stats.coverage.rewards.withCount + ' 个活动已配置奖励' },
+      { title: '奖励读取率', value: stats.coverage.rewards.pct + '%', meta: stats.coverage.rewards.withCount + ' 个活动已读取奖励' },
       { title: 'Event 绑定率', value: stats.coverage.event.pct + '%', meta: stats.coverage.event.withCount + ' 个活动已绑定 Event' },
       { title: '异常积压', value: stats.anomalies.all, meta: '当前待处理异常活动数', targetTab: '__config__' },
     ];
@@ -2148,11 +2021,6 @@
         ? healthPayload.snapshotActivities.rct || 0
         : healthPayload.snapshotActivities || 0
     );
-    var cachedSheetCount = Number(
-      healthPayload.cachedSheetCount && typeof healthPayload.cachedSheetCount === 'object'
-        ? healthPayload.cachedSheetCount.rct || 0
-        : healthPayload.cachedSheetCount || 0
-    );
 
     var html = '<div class="ops-panel-header"><h3>\u8fd0\u884c\u5065\u5eb7</h3><p>\u76f4\u63a5\u8bfb\u53d6\u540e\u7aef\u5065\u5eb7\u63a5\u53e3\uff0c\u65b9\u4fbf\u5224\u65ad\u5f53\u524d\u9875\u9762\u6570\u636e\u662f\u5426\u53ef\u4fe1\u3002</p></div>';
     html += '<div class="ops-health-grid">';
@@ -2160,7 +2028,7 @@
     html += renderOpsStat('\u6570\u636e\u5c31\u7eea', readyPayload.ready ? '\u5df2\u5c31\u7eea' : '\u51c6\u5907\u4e2d', readyPayload.ready ? '\u521d\u59cb\u62c9\u53d6\u5df2\u5b8c\u6210' : '\u7b49\u5f85\u9996\u8f6e\u6570\u636e');
     html += renderOpsStat('\u6700\u8fd1\u6210\u529f\u8f6e\u8be2', healthPayload.lastPollSuccessAt ? formatRelativeTime(healthPayload.lastPollSuccessAt) : '\u6682\u65e0', healthPayload.lastPollSuccessAt || '\u5c1a\u672a\u8bb0\u5f55\u8f6e\u8be2\u7ed3\u679c');
     html += renderOpsStat('\u5feb\u7167\u6d3b\u52a8', String(snapshotCount), '\u5f53\u524d\u73af\u5883\u5feb\u7167\u4e2d\u7684\u6d3b\u52a8\u6570');
-    html += renderOpsStat('\u7f13\u5b58\u8868\u6570', String(cachedSheetCount), '\u5f53\u524d\u73af\u5883\u7f13\u5b58\u7684 Google Sheet \u6570\u91cf');
+    html += renderOpsStat('数据来源', 'Event.xlsx', healthPayload.usingSnapshot ? '当前使用 Excel 快照' : 'RCT Excel 配置');
     html += renderOpsStat('\u8f6e\u8be2\u95f4\u9694', formatPollInterval(healthPayload.pollIntervalMs), '\u540e\u7aef\u62c9\u53d6\u95f4\u9694');
     html += '</div>';
     if (healthPayload.lastPollError) {
@@ -2174,7 +2042,7 @@
     var filtered = getFilteredActivities();
     var counts = countByAnomaly(filtered);
 
-    var html = '<div class="ops-panel-header"><h3>异常摘要</h3><p>基于当前筛选范围统计，方便集中处理未绑定、未分类和奖励缺失问题。</p></div>';
+    var html = '<div class="ops-panel-header"><h3>异常摘要</h3><p>基于当前筛选范围统计，方便集中处理未绑定、未分类和日期缺失问题；未读取的奖励不计为配置异常。</p></div>';
     html += '<div class="ops-summary-grid">';
     html += renderSummaryCard('异常总数', counts.all, '当前筛选范围内的待处理活动');
     html += renderSummaryCard('未配置类型', counts.unconfigured, '无法确认活动分类');
@@ -2298,7 +2166,7 @@
       });
       html += '</div>';
     } else {
-      html += '<div class="activity-drawer-empty">当前没有奖励配置。</div>';
+      html += '<div class="activity-drawer-empty">当前未读取奖励数据。</div>';
     }
     html += '</section>';
 
@@ -2357,7 +2225,7 @@
   function renderOperationsCoverage(stats) {
     var html = '<div class="operations-panel-header"><h3>覆盖率视图</h3><p>奖励、Event、类型和排期完整度一眼看清，方便运营和配置同学对齐补齐动作。</p></div>';
     html += '<div class="operations-coverage-list">';
-    html += renderCoverageRow('奖励覆盖率', stats.coverage.rewards.pct, stats.coverage.rewards.withCount + ' / ' + stats.total + ' 个活动有奖励');
+    html += renderCoverageRow('奖励读取率', stats.coverage.rewards.pct, stats.coverage.rewards.withCount + ' / ' + stats.total + ' 个活动有奖励');
     html += renderCoverageRow('Event 绑定率', stats.coverage.event.pct, stats.coverage.event.withCount + ' / ' + stats.total + ' 个活动已绑定');
     html += renderCoverageRow('类型配置率', stats.coverage.typing.pct, stats.coverage.typing.configuredCount + ' / ' + stats.total + ' 个活动已分类');
     html += renderCoverageRow('排期完整率', stats.coverage.schedule.pct, stats.coverage.schedule.completeCount + ' / ' + stats.total + ' 个活动起止日期完整');
@@ -2473,7 +2341,7 @@
       '来源：' + (activity.source || '未知来源'),
       '类型：' + ((activity.types && activity.types.length > 0) ? activity.types.join(' / ') : '未配置'),
       '异常：' + (getAnomalyFlags(activity).length > 0 ? getAnomalyFlags(activity).map(anomalyLabel).join(' / ') : '无'),
-      '奖励：' + (hasRewards(activity) ? activity.rewards.map(function (reward) { return reward.name || '未命名奖励'; }).join(' / ') : '无奖励配置'),
+      '奖励：' + (hasRewards(activity) ? activity.rewards.map(function (reward) { return reward.name || '未命名奖励'; }).join(' / ') : '未读取奖励'),
     ];
     copyText(lines.join('\n'), '已复制活动摘要');
   }
@@ -2492,7 +2360,7 @@
       getDisplayName(activity, buildPeriodIndexMap(state.activities)),
       (activity.startDate || '未定') + ' ~ ' + (getEndDate(activity) || '未定'),
       (activity.types && activity.types.length > 0) ? activity.types.join(' / ') : '未配置',
-      hasRewards(activity) ? ('奖励 ' + activity.rewards.length + ' 个') : '无奖励配置'
+      hasRewards(activity) ? ('奖励 ' + activity.rewards.length + ' 个') : '未读取奖励'
     ].join(' | ');
   }
 
@@ -2768,63 +2636,6 @@
       .finally(function () {
         state.userDirectory.loading = false;
         renderUserAdminPanel();
-      });
-  }
-
-  function saveEnvironmentConfig() {
-    if (!rctSheetConfigStatusEl) return;
-    if (!canManageData()) {
-      rctSheetConfigStatusEl.textContent = 'Only admins and the owner can update Google Sheet sources.';
-      rctSheetConfigStatusEl.className = 'upload-status error';
-      return;
-    }
-
-    rctSheetConfigStatusEl.textContent = 'Saving RCT source rules...';
-    rctSheetConfigStatusEl.className = 'upload-status';
-    if (rctSheetConfigSaveEl) rctSheetConfigSaveEl.disabled = true;
-
-    fetch('/api/environment-config', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Next-Path': buildCurrentPath(),
-      },
-      body: JSON.stringify({
-        primarySheetSources: rctPrimarySheetIdsEl ? rctPrimarySheetIdsEl.value : '',
-        includeConfigSource: rctIncludeConfigSourceEl ? !!rctIncludeConfigSourceEl.checked : true,
-        configSource: {
-          spreadsheetId: rctConfigSheetIdEl ? rctConfigSheetIdEl.value : '',
-          calendarWorksheet: rctCalendarSheetNameEl ? rctCalendarSheetNameEl.value : '',
-          configWorksheet: rctConfigSheetNameEl ? rctConfigSheetNameEl.value : '',
-        },
-      }),
-    })
-      .then(function (res) {
-        return res.json().catch(function () {
-          return {};
-        }).then(function (payload) {
-          if (res.status === 401 || payload.error === 'authentication_required') {
-            throw buildAuthRequiredError(payload, 'Your session expired. Please sign in again.');
-          }
-          if (!res.ok) throw new Error(payload.error || 'Failed to save RCT source rules');
-          return payload;
-        });
-      })
-      .then(function (payload) {
-        state.environmentConfig = payload;
-        rctSheetConfigStatusEl.textContent = 'RCT source rules saved.';
-        rctSheetConfigStatusEl.className = 'upload-status success';
-        refreshAllData('environment-config-save');
-      })
-      .catch(function (error) {
-        if (error && error.code === 'authentication_required') {
-          applyAuthRequired(error);
-        }
-        rctSheetConfigStatusEl.textContent = error.message || 'Failed to save RCT source rules';
-        rctSheetConfigStatusEl.className = 'upload-status error';
-      })
-      .finally(function () {
-        if (rctSheetConfigSaveEl) rctSheetConfigSaveEl.disabled = false;
       });
   }
 

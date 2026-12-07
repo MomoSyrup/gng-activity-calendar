@@ -133,7 +133,7 @@
       if (!isViewOnly) flags.push('missing_event');
     }
 
-    if (!hasRewards(activity)) {
+    if ((!activity || activity.rewardsAvailable !== false) && !hasRewards(activity)) {
       flags.push('missing_rewards');
     }
 
@@ -457,7 +457,7 @@
     );
 
     lines.push(
-      '奖励覆盖率 ' + stats.coverage.rewards.pct + '%，Event 绑定率 ' + stats.coverage.event.pct +
+      '奖励读取率 ' + stats.coverage.rewards.pct + '%，Event 绑定率 ' + stats.coverage.event.pct +
       '%，类型配置完成率 ' + stats.coverage.typing.pct + '%。'
     );
 

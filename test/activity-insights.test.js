@@ -46,6 +46,19 @@ test('getAnomalyFlags reports unconfigured, missing event and rewards', () => {
   );
 });
 
+test('unavailable Excel rewards do not imply a configuration anomaly', () => {
+  const activity = {
+    name: 'Excel event', source: 'Event.xlsx', eventId: 1,
+    startDate: '2026-12-01', endDate: '2026-12-31', types: ['任务活动'],
+    rewards: [], rewardsAvailable: false,
+  };
+  assert.deepEqual(insights.getAnomalyFlags(activity), []);
+  assert.equal(insights.countByAnomaly([activity]).all, 0);
+  assert.deepEqual(insights.filterActivities([activity], { anomaly: 'missing_rewards' }, '2026-12-07'), []);
+  assert.deepEqual(insights.getAnomalyFlags({ ...activity, endDate: null }), ['missing_end']);
+  assert.deepEqual(insights.getAnomalyFlags({ ...activity, rewardsAvailable: true }), ['missing_rewards']);
+});
+
 test('filterActivities supports search, status, rewards and anomaly filters', () => {
   const activities = [
     {

@@ -3,20 +3,14 @@ require('dotenv').config();
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
-const { google } = require('googleapis');
+const { OAuth2Client } = require('google-auth-library');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const multer = require('multer');
-const parser = require('./parser');
-const { parseActivities } = parser;
 const { env, envWarnings } = require('./config/env');
-const {
-  applyManualDateCorrections,
-  isExcludedActivityName,
-} = require('./config/activity-rules');
 const excelReader = require('./excel-reader');
 const alphaSync = require('./alpha-knowledge-sync');
 const seatalkBot = require('./seatalk-bot');
@@ -36,21 +30,19 @@ const EVENT_UPLOAD_TMP_DIR = path.join(__dirname, 'data', 'uploads');
 const ENVIRONMENT_CONFIG_PATH = path.join(DATA_DIR, 'environment-config.json');
 const USER_DIRECTORY_PATH = path.join(DATA_DIR, 'user-directory.json');
 const GOOGLE_LOGIN_ENABLED = env.GOOGLE_LOGIN_ENABLED;
-const GOOGLE_LOGIN_CLIENT_ID = env.GOOGLE_LOGIN_CLIENT_ID || env.GOOGLE_CLIENT_ID;
+const GOOGLE_LOGIN_CLIENT_ID = env.GOOGLE_LOGIN_CLIENT_ID;
 const GOOGLE_ALLOWED_EMAIL_DOMAINS = appAuth.normalizeAllowedEmailDomains(env.GOOGLE_LOGIN_ALLOWED_EMAIL_DOMAINS);
 const APP_OWNER_EMAILS = userDirectoryLib.normalizeOwnerEmails(env.APP_OWNER_EMAILS);
 const APP_SESSION_TTL_MS = env.APP_SESSION_TTL_HOURS * 60 * 60 * 1000;
 const APP_SESSION_SECRET = env.APP_SESSION_SECRET;
 
 const DEFAULT_ENVIRONMENT = 'rct';
-const DEFAULT_CONFIG_CALENDAR_SHEET = '1.0 event calendar';
-const DEFAULT_CONFIG_ACTIVITY_SHEET = '活动配置';
 const ENVIRONMENT_DEFS = Object.freeze({
   rct: {
     key: 'rct',
     label: 'RCT',
-    usesGoogleSheets: true,
-    defaultEventExcelPath: 'D:\\P4\\Branches\\RCT\\Excel\\Event.xlsx',
+    source: 'excel',
+    defaultEventExcelPath: env.EVENT_EXCEL_PATH || path.join(DATA_DIR, 'Event.xlsx'),
   },
 });
 
@@ -64,61 +56,8 @@ const userDirectory = userDirectoryLib.createUserDirectoryStore({
   ownerEmails: APP_OWNER_EMAILS,
 });
 
-// --------------- Google Sheets Auth (OAuth2) ---------------
-
-const CLIENT_ID = env.GOOGLE_CLIENT_ID;
-const CLIENT_SECRET = env.GOOGLE_CLIENT_SECRET;
-const REFRESH_TOKEN = env.GOOGLE_REFRESH_TOKEN;
-
-const oauth2Client = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET);
-oauth2Client.setCredentials({ refresh_token: REFRESH_TOKEN });
-const googleLoginClient = new google.auth.OAuth2(GOOGLE_LOGIN_CLIENT_ID);
-
-const GOOGLE_API_PROXY = (env.GOOGLE_API_PROXY || '').replace(/\/+$/, '');
-const GOOGLE_API_PROXY_KEY = env.GOOGLE_API_PROXY_KEY || '';
-
-if (GOOGLE_API_PROXY) {
-  logger.info('google_api_proxy_enabled', { proxy: GOOGLE_API_PROXY });
-
-  // Override OAuth2 token endpoint
-  oauth2Client.endpoints = {
-    ...oauth2Client.endpoints,
-    oauth2TokenUrl: `${GOOGLE_API_PROXY}/oauth2.googleapis.com/token`,
-  };
-
-  // Override gaxios _defaultAdapter to rewrite googleapis URLs before fetch
-  try {
-    const { Gaxios } = require('gaxios');
-    const origDefaultAdapter = Gaxios.prototype._defaultAdapter;
-    if (origDefaultAdapter) {
-      Gaxios.prototype._defaultAdapter = async function (config) {
-        if (config && config.url) {
-          const urlStr = typeof config.url === 'string' ? config.url : config.url.toString();
-          try {
-            const u = new URL(urlStr);
-            const needsProxy = u.hostname.endsWith('.googleapis.com');
-            const isProxy = u.hostname === new URL(GOOGLE_API_PROXY).hostname;
-            if (needsProxy || isProxy) {
-              if (needsProxy) {
-                config.url = `${GOOGLE_API_PROXY}/${u.hostname}${u.pathname}${u.search}`;
-              }
-              if (config.headers instanceof Headers || (config.headers && typeof config.headers.set === 'function')) {
-                config.headers.set('X-Proxy-Key', GOOGLE_API_PROXY_KEY);
-              } else if (config.headers && typeof config.headers === 'object') {
-                config.headers['X-Proxy-Key'] = GOOGLE_API_PROXY_KEY;
-              } else {
-                config.headers = { 'X-Proxy-Key': GOOGLE_API_PROXY_KEY };
-              }
-            }
-          } catch {}
-        }
-        return origDefaultAdapter.call(this, config);
-      };
-    }
-  } catch {}
-}
-
-const sheets = google.sheets({ version: 'v4', auth: oauth2Client });
+// Google credentials are used only for interactive sign-in.
+const googleLoginClient = new OAuth2Client(GOOGLE_LOGIN_CLIENT_ID);
 
 // --------------- Data Cache ---------------
 
@@ -151,92 +90,6 @@ function getEnvironmentDef(envKey) {
   return ENVIRONMENT_DEFS[envKey] || ENVIRONMENT_DEFS[DEFAULT_ENVIRONMENT];
 }
 
-function normalizeSheetIdList(value) {
-  const parts = Array.isArray(value)
-    ? value
-    : String(value || '')
-      .split(/[\n,\s]+/);
-
-  return parts
-    .map((item) => String(item || '').trim())
-    .filter(Boolean)
-    .filter((item, index, list) => list.indexOf(item) === index);
-}
-
-function normalizePrimarySheetSources(value) {
-  const rows = Array.isArray(value)
-    ? value
-    : String(value || '')
-      .split(/\r?\n/);
-
-  return rows
-    .map((row) => {
-      if (!row) return null;
-      if (typeof row === 'object' && row.spreadsheetId) {
-        const mode = String(row.mode || 'block').trim().toLowerCase() || 'block';
-        if (row.worksheet) {
-          return {
-            spreadsheetId: String(row.spreadsheetId).trim(),
-            worksheet: String(row.worksheet || '').trim(),
-            mode,
-          };
-        }
-        return normalizeWorksheetList(row.worksheets).map((worksheet) => ({
-          spreadsheetId: String(row.spreadsheetId).trim(),
-          worksheet,
-          mode,
-        }));
-      }
-
-      const raw = String(row).trim();
-      if (!raw) return null;
-      const [spreadsheetIdPart, worksheetPart, modePart] = raw.split('|');
-      const spreadsheetId = String(spreadsheetIdPart || '').trim();
-      if (!spreadsheetId) return null;
-      const mode = String(modePart || 'block').trim().toLowerCase() || 'block';
-      return normalizeWorksheetList(worksheetPart || '').map((worksheet) => ({
-        spreadsheetId,
-        worksheet,
-        mode,
-      }));
-    })
-    .flat()
-    .filter((entry) => entry && entry.spreadsheetId && entry.worksheet)
-    .filter((entry, index, list) => (
-      list.findIndex((candidate) => (
-        candidate.spreadsheetId === entry.spreadsheetId &&
-        candidate.worksheet === entry.worksheet &&
-        candidate.mode === entry.mode
-      )) === index
-    ));
-}
-
-function normalizeConfigSheetSource(value, legacySheetId) {
-  if (value && typeof value === 'object') {
-    return {
-      spreadsheetId: String(value.spreadsheetId || '').trim(),
-      calendarWorksheet: String(value.calendarWorksheet || DEFAULT_CONFIG_CALENDAR_SHEET).trim() || DEFAULT_CONFIG_CALENDAR_SHEET,
-      configWorksheet: String(value.configWorksheet || DEFAULT_CONFIG_ACTIVITY_SHEET).trim() || DEFAULT_CONFIG_ACTIVITY_SHEET,
-    };
-  }
-
-  const raw = String(value || legacySheetId || '').trim();
-  if (!raw || raw === '[object Object]') {
-    return {
-      spreadsheetId: '',
-      calendarWorksheet: DEFAULT_CONFIG_CALENDAR_SHEET,
-      configWorksheet: DEFAULT_CONFIG_ACTIVITY_SHEET,
-    };
-  }
-
-  const parts = raw.split('|');
-  return {
-    spreadsheetId: String(parts[0] || '').trim(),
-    calendarWorksheet: String(parts[1] || DEFAULT_CONFIG_CALENDAR_SHEET).trim() || DEFAULT_CONFIG_CALENDAR_SHEET,
-    configWorksheet: String(parts[2] || DEFAULT_CONFIG_ACTIVITY_SHEET).trim() || DEFAULT_CONFIG_ACTIVITY_SHEET,
-  };
-}
-
 function loadEnvironmentRuntimeConfig() {
   const persisted = loadJsonFileSafe(ENVIRONMENT_CONFIG_PATH, {});
   const environments = persisted.environments || {};
@@ -247,22 +100,6 @@ function loadEnvironmentRuntimeConfig() {
         eventExcelOverridePath: environments.rct && environments.rct.eventExcelOverridePath
           ? String(environments.rct.eventExcelOverridePath)
           : '',
-        includeConfigSource: environments.rct && typeof environments.rct.includeConfigSource === 'boolean'
-          ? environments.rct.includeConfigSource
-          : true,
-        primarySheetSources: normalizePrimarySheetSources(
-          environments.rct && environments.rct.primarySheetSources
-            ? environments.rct.primarySheetSources
-            : normalizeSheetIdList(
-                environments.rct && environments.rct.primarySheetIds
-                  ? environments.rct.primarySheetIds
-                  : [env.GOOGLE_SHEET_ID].filter(Boolean)
-              )
-        ),
-        configSource: normalizeConfigSheetSource(
-          environments.rct && environments.rct.configSource,
-          (environments.rct && environments.rct.configSheetId) || env.GOOGLE_SHEET_ID_2 || ''
-        ),
       },
     },
   };
@@ -282,7 +119,7 @@ function getEnvironmentRuntimeEntry(envKey) {
 }
 
 function getEnvironmentSnapshotPath(envKey) {
-  return path.join(DATA_DIR, `activity-snapshot-${envKey}.json`);
+  return path.join(DATA_DIR, `activity-snapshot-${envKey}-excel.json`);
 }
 
 function getEnvironmentUploadPath(envKey) {
@@ -297,47 +134,15 @@ function getEnvironmentEventExcelPath(envKey) {
   return getEnvironmentDef(envKey).defaultEventExcelPath;
 }
 
-function getEnvironmentPrimarySheetIds(envKey) {
-  return getEnvironmentPrimarySheetSources(envKey)
-    .map((entry) => entry.spreadsheetId)
-    .filter((item, index, list) => list.indexOf(item) === index);
-}
-
-function getEnvironmentPrimarySheetSources(envKey) {
-  const entry = getEnvironmentRuntimeEntry(envKey);
-  return entry ? normalizePrimarySheetSources(entry.primarySheetSources) : [];
-}
-
-function getEnvironmentConfigSheetId(envKey) {
-  return getEnvironmentConfigSource(envKey).spreadsheetId;
-}
-
-function getEnvironmentConfigSource(envKey) {
-  const entry = getEnvironmentRuntimeEntry(envKey);
-  return entry
-    ? normalizeConfigSheetSource(entry.configSource)
-    : normalizeConfigSheetSource(null);
-}
-
-function shouldIncludeConfigSource(envKey) {
-  const entry = getEnvironmentRuntimeEntry(envKey);
-  return !!(entry && entry.includeConfigSource);
-}
-
 function buildEnvironmentView(envKey) {
   const envDef = getEnvironmentDef(envKey);
   const envState = getEnvironmentState(envKey);
   return {
     key: envDef.key,
     label: envDef.label,
-    usesGoogleSheets: envDef.usesGoogleSheets,
+    source: envDef.source,
     eventExcelPath: getEnvironmentEventExcelPath(envKey),
     eventExcelOverrideActive: !!getEnvironmentRuntimeEntry(envKey).eventExcelOverridePath,
-    includeConfigSource: shouldIncludeConfigSource(envKey),
-    primarySheetSources: getEnvironmentPrimarySheetSources(envKey),
-    primarySheetIds: getEnvironmentPrimarySheetIds(envKey),
-    configSource: getEnvironmentConfigSource(envKey),
-    configSheetId: getEnvironmentConfigSheetId(envKey),
     lastReadSummary: envState ? envState.lastReadSummary : null,
   };
 }
@@ -347,11 +152,8 @@ function createEnvironmentStates() {
     accumulator[envKey] = {
       key: envKey,
       excelReader: excelReader.createReader(),
-      cachedDataList: [],
-      cachedDataListJson: '',
-      cachedConfigRows: null,
-      cachedCalendarRows: null,
       cachedActivitiesSnapshot: [],
+      hasSnapshot: false,
       lastReadSummary: null,
     };
     return accumulator;
@@ -504,7 +306,7 @@ function requireDataManager(req, res, next) {
 
   return res.status(403).json({
     error: 'forbidden',
-    message: 'Only admins or the owner can modify Event uploads and Google Sheet sources.',
+    message: 'Only admins or the owner can upload Event.xlsx files.',
   });
 }
 
@@ -573,8 +375,9 @@ function loadActivitySnapshotFromDisk(envKey) {
     if (!fs.existsSync(snapshotPath)) return;
     const raw = fs.readFileSync(snapshotPath, 'utf8');
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       envState.cachedActivitiesSnapshot = parsed;
+      envState.hasSnapshot = true;
       logger.info('activity_snapshot_loaded', { environment: envKey, count: parsed.length });
     }
   } catch (err) {
@@ -585,10 +388,13 @@ function loadActivitySnapshotFromDisk(envKey) {
 function saveActivitySnapshot(envKey, activities, reason) {
   const envState = getEnvironmentState(envKey);
   const snapshotPath = getEnvironmentSnapshotPath(envKey);
-  if (!Array.isArray(activities) || activities.length === 0) return;
+  if (!Array.isArray(activities)) return;
+  envState.cachedActivitiesSnapshot = activities;
+  envState.hasSnapshot = true;
   try {
     fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
-    fs.writeFileSync(snapshotPath, JSON.stringify(activities), 'utf8');
+    fs.writeFileSync(snapshotPath + '.tmp', JSON.stringify(activities), 'utf8');
+    fs.renameSync(snapshotPath + '.tmp', snapshotPath);
     envState.cachedActivitiesSnapshot = activities;
     runtimeState.lastSnapshotReason = reason || '';
     if (reason) {
@@ -599,179 +405,40 @@ function saveActivitySnapshot(envKey, activities, reason) {
   }
 }
 
-function countSheetRows(sheetsMap) {
-  return Object.values(sheetsMap || {}).reduce((sum, rows) => sum + (Array.isArray(rows) ? rows.length : 0), 0);
-}
-
-async function getSheetNames(spreadsheetId) {
-  const meta = await sheets.spreadsheets.get({
-    spreadsheetId,
-    fields: 'sheets.properties.title',
-  });
-  return meta.data.sheets.map((s) => s.properties.title);
-}
-
-async function fetchSpreadsheet(spreadsheetId, sheetFilter) {
-  let sheetNames = await getSheetNames(spreadsheetId);
-  if (sheetFilter) sheetNames = sheetNames.filter(sheetFilter);
-
-  const res = await sheets.spreadsheets.values.batchGet({
-    spreadsheetId,
-    ranges: sheetNames.map((name) => `'${name}'`),
-  });
-
-  const result = { sheetNames, sheets: {} };
-  res.data.valueRanges.forEach((vr, i) => {
-    result.sheets[sheetNames[i]] = vr.values || [];
-  });
-  return result;
-}
-
-function normalizeWorksheetList(value) {
-  const parts = Array.isArray(value)
-    ? value
-    : String(value || '').split(/\r?\n|[,;]+/);
-
-  return parts
-    .map((item) => String(item || '').trim())
-    .filter(Boolean)
-    .filter((item, index, list) => list.indexOf(item) === index);
-}
-
-async function fetchPrimarySheetsForEnvironment(envKey) {
-  const sources = getEnvironmentPrimarySheetSources(envKey);
-  if (sources.length === 0) return [];
-
-  const groupedSources = sources.reduce((accumulator, source) => {
-    if (!accumulator[source.spreadsheetId]) accumulator[source.spreadsheetId] = [];
-    accumulator[source.spreadsheetId].push(source);
-    return accumulator;
-  }, {});
-
-  return Promise.all(
-    Object.entries(groupedSources).map(async ([spreadsheetId, sourceEntries]) => ({
-      spreadsheetId,
-      sourceEntries,
-      data: await fetchSpreadsheet(
-        spreadsheetId,
-        (name) => sourceEntries.some((entry) => entry.worksheet === name)
-      ),
-      sheetModes: sourceEntries.reduce((accumulator, entry) => {
-        accumulator[entry.worksheet] = entry.mode || 'block';
-        return accumulator;
-      }, {}),
-    }))
-  );
-}
-
-async function fetchConfigSheetsForEnvironment(envKey) {
-  const configSource = getEnvironmentConfigSource(envKey);
-  if (!configSource.spreadsheetId) return { calendarRows: null, configRows: null };
-
-  try {
-    const targets = [configSource.calendarWorksheet, configSource.configWorksheet].filter(Boolean);
-    const data = await fetchSpreadsheet(
-      configSource.spreadsheetId,
-      targets.length > 0 ? (name) => targets.includes(name) : null
-    );
-    return {
-      calendarRows: data.sheets[configSource.calendarWorksheet] || null,
-      configRows: data.sheets[configSource.configWorksheet] || null,
-    };
-  } catch (err) {
-    logger.error('sheet2_fetch_failed', { environment: envKey, error: err.message });
-    return { calendarRows: null, configRows: null };
-  }
-}
-
-// --------------- Polling ---------------
+// --------------- Excel refresh ---------------
 
 async function pollEnvironment(envKey) {
   const envState = getEnvironmentState(envKey);
-  const envDef = getEnvironmentDef(envKey);
-  const includeConfigSource = shouldIncludeConfigSource(envKey);
-
   try {
-    envState.excelReader.load(getEnvironmentEventExcelPath(envKey));
+    const excelPath = getEnvironmentEventExcelPath(envKey);
+    envState.excelReader.load(excelPath);
+    const activities = envState.excelReader.getActivities();
+    const changed = !envState.hasSnapshot || JSON.stringify(activities) !== JSON.stringify(envState.cachedActivitiesSnapshot);
     envState.lastReadSummary = {
       environment: envKey,
-      usesGoogleSheets: envDef.usesGoogleSheets,
-      includeConfigSource,
-      eventExcelPath: getEnvironmentEventExcelPath(envKey),
+      source: 'excel',
+      eventExcelPath: excelPath,
       eventSettingsCount: envState.excelReader.getEventSettings().length,
-      primarySources: [],
-      primaryRowCount: 0,
-      configSource: null,
-      configRowCount: 0,
-      configCalendarRowCount: 0,
+      readAt: new Date().toISOString(),
     };
-
-    const [dataList, sheet2] = await Promise.all([
-      fetchPrimarySheetsForEnvironment(envKey),
-      includeConfigSource
-        ? fetchConfigSheetsForEnvironment(envKey)
-        : Promise.resolve({ calendarRows: null, configRows: null }),
-    ]);
-
-    const nextDataList = dataList;
-    envState.cachedCalendarRows = sheet2.calendarRows || null;
-    envState.cachedConfigRows = sheet2.configRows || null;
-    envState.lastReadSummary.primarySources = dataList.map((entry) => ({
-      spreadsheetId: entry.spreadsheetId,
-      requestedSheets: entry.sourceEntries || [],
-      sheetNames: entry.data && Array.isArray(entry.data.sheetNames) ? entry.data.sheetNames : [],
-      rowCount: countSheetRows(entry.data && entry.data.sheets),
-    }));
-    envState.lastReadSummary.primaryRowCount = envState.lastReadSummary.primarySources.reduce(
-      (sum, entry) => sum + entry.rowCount,
-      0
-    );
-    if (includeConfigSource) {
-      const configSource = getEnvironmentConfigSource(envKey);
-      envState.lastReadSummary.configSource = {
-        spreadsheetId: configSource.spreadsheetId,
-        calendarWorksheet: configSource.calendarWorksheet,
-        configWorksheet: configSource.configWorksheet,
-      };
-      envState.lastReadSummary.configCalendarRowCount = Array.isArray(sheet2.calendarRows) ? sheet2.calendarRows.length : 0;
-      envState.lastReadSummary.configRowCount = Array.isArray(sheet2.configRows) ? sheet2.configRows.length : 0;
-    }
-
-    const previousDataJson = envState.cachedDataListJson;
-    const previousActivitiesJson = JSON.stringify(envState.cachedActivitiesSnapshot || []);
-    envState.cachedDataList = nextDataList;
-    envState.cachedDataListJson = JSON.stringify(nextDataList);
-
-    const typedActivities = buildTypedActivities(envKey);
-    const nextActivitiesJson = JSON.stringify(typedActivities);
-
-    if (envState.cachedDataListJson !== previousDataJson || nextActivitiesJson !== previousActivitiesJson) {
-      saveActivitySnapshot(envKey, typedActivities, 'poll');
-      const totalRows = nextDataList.reduce(
-        (sum, entry) => sum + Object.values(entry.data.sheets).reduce((rowSum, rows) => rowSum + rows.length, 0),
-        0
-      );
-
-      logger.info('sheet_poll_changed', {
-        environment: envKey,
-        spreadsheetCount: nextDataList.length,
-        totalRows,
-        clients: io.engine.clientsCount,
-      });
-      io.emit('sheet:update', { environment: envKey });
+    if (changed) {
+      saveActivitySnapshot(envKey, activities, 'excel-refresh');
+      io.emit('calendar:update', { environment: envKey });
       triggerAlphaSync();
     }
-
-    runtimeState.lastPollSuccessAt = new Date().toISOString();
+    runtimeState.initialLoadComplete = true;
+    runtimeState.lastPollSuccessAt = envState.lastReadSummary.readAt;
     runtimeState.lastPollError = '';
+    return true;
   } catch (err) {
     runtimeState.lastPollError = err.message;
-    logger.error('sheet_poll_failed', { environment: envKey, error: err.message });
+    logger.error('excel_refresh_failed', { environment: envKey, error: err.message });
+    return false;
   }
 }
 
 async function poll() {
-  await pollEnvironment(DEFAULT_ENVIRONMENT);
+  return pollEnvironment(DEFAULT_ENVIRONMENT);
 }
 
 // --------------- SeaTalk Bot Callback ---------------
@@ -844,11 +511,6 @@ function buildHealthPayload() {
     accumulator[envKey] = getEnvironmentState(envKey).cachedActivitiesSnapshot.length;
     return accumulator;
   }, {});
-  const cachedSheetCounts = Object.keys(environmentStates).reduce((accumulator, envKey) => {
-    accumulator[envKey] = getEnvironmentState(envKey).cachedDataList.length;
-    return accumulator;
-  }, {});
-
   return {
     status: 'ok',
     version: packageInfo.version,
@@ -856,7 +518,8 @@ function buildHealthPayload() {
     startedAt: new Date(runtimeState.startedAt).toISOString(),
     pollIntervalMs: POLL_INTERVAL,
     snapshotActivities: snapshotCounts,
-    cachedSheetCount: cachedSheetCounts,
+    dataSource: 'excel',
+    usingSnapshot: !!runtimeState.lastPollError && getEnvironmentState(DEFAULT_ENVIRONMENT).hasSnapshot,
     lastPollSuccessAt: runtimeState.lastPollSuccessAt,
     lastPollError: runtimeState.lastPollError || null,
     initialLoadComplete: runtimeState.initialLoadComplete,
@@ -865,7 +528,7 @@ function buildHealthPayload() {
 
 function isReady() {
   return runtimeState.initialLoadComplete || Object.keys(environmentStates).some(
-    (envKey) => getEnvironmentState(envKey).cachedActivitiesSnapshot.length > 0
+    (envKey) => getEnvironmentState(envKey).hasSnapshot
   );
 }
 
@@ -975,13 +638,8 @@ app.use(express.static(path.join(__dirname, 'public'), staticAssetOptions));
 
 app.use(['/api/data', '/api/calendar', '/api/environment-config', '/api/event-upload'], requireRctEnvironment);
 
-app.get('/api/data', requireAuthForApi, (req, res) => {
-  const envKey = DEFAULT_ENVIRONMENT;
-  const envState = getEnvironmentState(envKey);
-  res.json({
-    environment: buildEnvironmentView(envKey),
-    data: envState.cachedDataList,
-  });
+app.get('/api/data', requireAuthForApi, (_req, res) => {
+  res.status(410).json({ error: 'data_source_removed', message: 'Use /api/calendar for Event.xlsx activities.' });
 });
 
 app.get('/api/environment-config', requireAuthForApi, (req, res) => {
@@ -1017,29 +675,8 @@ app.patch('/api/admin/users/:accountId/role', requireAuthForApi, requireUserMana
   }
 });
 
-app.post('/api/environment-config', requireAuthForApi, requireDataManager, express.json({ limit: '256kb' }), requireRctEnvironment, async (req, res) => {
-  const envKey = DEFAULT_ENVIRONMENT;
-
-  const primarySheetSources = normalizePrimarySheetSources(req.body && req.body.primarySheetSources);
-  const configSource = normalizeConfigSheetSource(req.body && req.body.configSource);
-  const includeConfigSource = !(
-    req.body &&
-    Object.prototype.hasOwnProperty.call(req.body, 'includeConfigSource') &&
-    !req.body.includeConfigSource
-  );
-  const runtimeEntry = getEnvironmentRuntimeEntry(envKey);
-  runtimeEntry.primarySheetSources = primarySheetSources;
-  runtimeEntry.configSource = configSource;
-  runtimeEntry.includeConfigSource = includeConfigSource;
-  saveEnvironmentRuntimeConfig();
-
-  await pollEnvironment(envKey);
-
-  res.json({
-    ok: true,
-    environment: buildEnvironmentView(envKey),
-    activities: buildTypedActivities(envKey).length,
-  });
+app.post('/api/environment-config', requireAuthForApi, requireDataManager, express.json({ limit: '256kb' }), requireRctEnvironment, (_req, res) => {
+  res.status(410).json({ error: 'data_source_removed', message: 'Upload Event.xlsx to update RCT activities.' });
 });
 
 app.post('/api/seatalk-push', (req, res) => {
@@ -1083,246 +720,11 @@ app.post('/api/seatalk-image-push', express.json(), async (req, res) => {
   }
 });
 
-function dayDiff(d1, d2) {
-  if (!d1 || !d2) return Infinity;
-  const a = new Date(d1 + 'T00:00:00Z');
-  const b = new Date(d2 + 'T00:00:00Z');
-  return Math.abs(a - b) / 86400000;
-}
-
-const NAME_KEYWORDS = [
-  ['石中剑', ['石中剑', 'sword']],
-  ['石像鬼', ['石像鬼', 'monsterinva', '怪物', 'monster', 'invasion']],
-  ['周末', ['周末', 'supply', 'weekend']],
-  ['签到', ['签到', 'login', 'seasonal']],
-  ['命运之轮', ['命运之轮']],
-  ['99兑换', ['99兑换', '99store', '99商店']],
-  ['荣耀', ['荣耀', 'career', 'glory']],
-  ['巡逻', ['巡逻', 'patrol']],
-  ['木头人', ['木头人', 'tung']],
-  ['箱中', ['箱中', 'chest']],
-  ['雪人', ['雪人', 'snowman']],
-  ['哥布林', ['哥布林', 'goblin']],
-  ['圣诞', ['圣诞', 'christmas']],
-  ['线索', ['线索', 'clue']],
-  ['海岛', ['海岛', 'cave', 'darkcave']],
-  ['冲刺', ['冲刺', 'rush', 'sprint']],
-  ['猎人', ['猎人', 'hunter', 'mercenary', 'bounty']],
-  ['兑换', ['兑换', 'redeem']],
-  ['抽奖', ['抽奖', 'gacha']],
-  ['试炼', ['试炼', 'trial']],
-  ['ramadan', ['ramadan', '斋月', '寻宝']],
-  ['树', ['树', 'tree']],
-];
-
-function nameMatch(gsName, excelNote, excelTxtName) {
-  const gs = (gsName || '').toLowerCase();
-  const note = (excelNote || '').toLowerCase();
-  const txt = (excelTxtName || '').toLowerCase();
-  for (const [, patterns] of NAME_KEYWORDS) {
-    const gsHas = patterns.some((p) => gs.includes(p));
-    const excelHas = patterns.some((p) => note.includes(p) || txt.includes(p));
-    if (gsHas && excelHas) return true;
-  }
-  return false;
-}
-
-function normalizeNameForMatch(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[\s_\-()（）【】\[\]{}:：/\\.,，。'"`~!@#$%^&*+|<>?]/g, '');
-}
-
-function isStrongSettingNameMatch(activityName, setting) {
-  const a = normalizeNameForMatch(activityName);
-  const note = normalizeNameForMatch(setting.note);
-  const name = normalizeNameForMatch(setting.name);
-  if (!a || a.length < 2) return false;
-  return (
-    (note && (a.includes(note) || note.includes(a))) ||
-    (name && (a.includes(name) || name.includes(a)))
-  );
-}
-
-function isWebActivity(...fields) {
-  const combined = fields.map((s) => (s || '').toLowerCase()).join(' ');
-  return combined.includes('h5') || combined.includes('网页');
-}
-
-function classifyUntyped(envState, eventId, excelName, excelTxtName, gsName, gsCategory) {
-  const overviewIds = envState.excelReader.getOverviewIds();
-  if (overviewIds.has(eventId)) return ['仅说明页活动'];
-  if (isWebActivity(excelName, excelTxtName, gsName, gsCategory)) return ['网页活动'];
-  return ['其他活动'];
-}
-
-function attachEventTypes(envState, activities) {
-  const settings = envState.excelReader.getEventSettings();
-  const typeMap = envState.excelReader.getEventTypes();
-  if (settings.length === 0) return activities;
-  const result = [];
-  for (const a of activities) {
-    let bestMatch = null;
-    let bestScore = Infinity;
-
-    for (const s of settings) {
-      const sd = dayDiff(a.startDate, s.startDate);
-      const ed = dayDiff(a.endDate, s.endDate);
-      const hasNameHit =
-        nameMatch(a.name, s.note, s.name) || isStrongSettingNameMatch(a.name, s);
-      const nameBonus = hasNameHit ? -0.5 : 0;
-
-      let score;
-
-      // Strict rule: only allow Event binding when activity names match.
-      // This avoids date-only false positives like unrelated activities
-      // being attached to "周末补给".
-      if (!hasNameHit) continue;
-
-      if (sd <= 3 && ed <= 3) score = sd + ed;
-      else if (sd <= 3 && ed <= 7) score = 5 + sd + ed;
-      else if (sd <= 7 && ed <= 7) score = 15 + sd + ed;
-      else if (sd <= 3 && ed <= 30) score = 30 + sd + ed;
-      else if (sd <= 7 && ed <= 30) score = 50 + sd + ed;
-      else if (sd <= 3 && ed === Infinity) score = 80 + sd;
-      else if (sd === Infinity && ed === Infinity) score = 90;
-      else continue;
-
-      if (score < bestScore) {
-        bestScore = score;
-        bestMatch = s;
-      }
-    }
-
-    // Expand into multiple phases when Event sheet contains multiple
-    // strong periods for the same activity name.
-    const periodMatches = settings
-      .filter((s) => isStrongSettingNameMatch(a.name, s) && s.startDate && s.endDate)
-      .sort((x, y) => (x.startDate || '').localeCompare(y.startDate || ''));
-    if (periodMatches.length > 1) {
-      for (const s of periodMatches) {
-        const matchedTypes = typeMap[s.eventId] || [];
-        result.push({
-          ...a,
-          startDate: s.startDate || a.startDate,
-          endDate: s.endDate || a.endDate,
-          eventId: s.eventId,
-          excelName: s.note || s.name,
-          types:
-            matchedTypes.length > 0
-              ? matchedTypes
-              : classifyUntyped(envState, s.eventId, s.note, s.name, a.name, a.category),
-        });
-      }
-      continue;
-    }
-
-    if (bestMatch) {
-      const matchedTypes = typeMap[bestMatch.eventId] || [];
-      result.push({
-        ...a,
-        startDate: bestMatch.startDate || a.startDate,
-        endDate: bestMatch.endDate || a.endDate,
-        eventId: bestMatch.eventId,
-        excelName: bestMatch.note || bestMatch.name,
-        types:
-          matchedTypes.length > 0
-            ? matchedTypes
-            : classifyUntyped(envState, bestMatch.eventId, bestMatch.note, bestMatch.name, a.name, a.category),
-      });
-      continue;
-    }
-    if (isWebActivity(a.name, a.category)) {
-      result.push({ ...a, eventId: null, excelName: null, types: ['网页活动'] });
-      continue;
-    }
-    result.push({ ...a, eventId: null, excelName: null, types: ['未配置'] });
-  }
-  const dedup = [];
-  const seen = new Set();
-  for (const item of result) {
-    const key = `${item.name || ''}|${item.startDate || ''}|${item.endDate || ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    dedup.push(item);
-  }
-  return dedup;
-}
-
-function supplementWeekendSupply(envState, activities) {
-  const settings = envState.excelReader.getEventSettings();
-  const weekendEntries = settings.filter((s) => {
-    if (!s.note.includes('周末幸运补给') || !s.startDate || s.startDate < '2025-09-01') return false;
-    if (!s.endDate) return false;
-    const span = dayDiff(s.startDate, s.endDate);
-    return span <= 7;
-  });
-  if (weekendEntries.length === 0) return activities;
-
-  // Remove the maintenance-date placeholder (周末补给 with null endDate)
-  activities = activities.filter(
-    (a) => !(a.name === '周末补给' && !a.endDate)
-  );
-
-  const existing = activities.filter(
-    (a) => a.name === '周末补给' || a.name.includes('周末补给')
-  );
-
-  for (const we of weekendEntries) {
-    const alreadyCovered = existing.some(
-      (a) => a.startDate && dayDiff(a.startDate, we.startDate) <= 2
-    );
-    if (!alreadyCovered) {
-      activities.push({
-        name: '周末补给',
-        source: '1.0周末补给',
-        startDate: we.startDate,
-        endDate: we.endDate,
-        rewards: [],
-      });
-    }
-  }
-
-  activities.sort((a, b) => (a.startDate || '9').localeCompare(b.startDate || '9'));
-  return activities;
-}
-
 function buildTypedActivities(envKey) {
-  const envState = getEnvironmentState(envKey);
-  if (!envState.cachedDataList || envState.cachedDataList.length === 0) {
-    let fallback = Array.isArray(envState.cachedActivitiesSnapshot) ? envState.cachedActivitiesSnapshot : [];
-    fallback = fallback.filter((activity) => !isExcludedActivityName((activity && activity.name) || ''));
-    fallback = applyManualDateCorrections(fallback);
-    return fallback;
-  }
-
-  let activities = [];
-  envState.cachedDataList.forEach((entry) => {
-    activities = activities.concat(
-      parseActivities(entry.data, null, null, {
-        sheetModes: entry.sheetModes || {},
-      })
-    );
-  });
-
-  if (shouldIncludeConfigSource(envKey)) {
-    activities = parseActivities(
-      { sheetNames: [], sheets: {} },
-      envState.cachedCalendarRows,
-      envState.cachedConfigRows,
-      { baseActivities: activities }
-    );
-  }
-
-  activities = activities.filter((activity) => !isExcludedActivityName(activity.name || ''));
-  activities = applyManualDateCorrections(activities);
-  activities = supplementWeekendSupply(envState, activities);
-  activities = attachEventTypes(envState, activities);
-  if (activities.length > 0) envState.cachedActivitiesSnapshot = activities;
-  return activities;
+  return getEnvironmentState(envKey).cachedActivitiesSnapshot;
 }
 
-/** 与网页一致：先拉取最新 Sheets，再读同一套 /api/calendar JSON */
+/** 与网页一致：先读取最新 Event.xlsx，再读同一套 /api/calendar JSON */
 async function activitiesForSeaTalkPush() {
   await poll();
   return buildTypedActivities('rct');
@@ -1374,20 +776,6 @@ async function pushDailyCalendarImageToGroup() {
   }
 }
 
-function triggerUiRefreshAfterExcelReload(envKey, reason) {
-  try {
-    const typed = buildTypedActivities(envKey);
-    saveActivitySnapshot(envKey, typed, reason || 'event-reload');
-    io.emit('sheet:update', { environment: envKey });
-    triggerAlphaSync();
-    console.log(
-      `[excel-reader] Reload triggered by ${reason} – pushing update to ${io.engine.clientsCount} client(s)`
-    );
-  } catch (err) {
-    console.error('[excel-reader] Post-reload refresh failed:', err.message);
-  }
-}
-
 function isExcelFilename(name) {
   return /\.xlsx$/i.test(String(name || ''));
 }
@@ -1406,9 +794,8 @@ app.get('/api/calendar', requireAuthForApi, (req, res) => {
   }
 });
 
-app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.single('eventFile'), requireRctEnvironment, (req, res) => {
+app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.single('eventFile'), requireRctEnvironment, async (req, res) => {
   const envKey = DEFAULT_ENVIRONMENT;
-  const envState = getEnvironmentState(envKey);
   if (!req.file) return res.status(400).json({ error: '请先选择 Event.xlsx 文件' });
 
   const originalName = req.file.originalname || '';
@@ -1418,14 +805,20 @@ app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.sing
   }
 
   try {
+    excelReader.parseExcelFile(req.file.path);
+  } catch (err) {
+    fs.unlink(req.file.path, () => {});
+    return res.status(400).json({ error: 'invalid_event_excel', message: err.message });
+  }
+
+  try {
     const uploadPath = getEnvironmentUploadPath(envKey);
     const runtimeEntry = getEnvironmentRuntimeEntry(envKey);
     fs.mkdirSync(path.dirname(uploadPath), { recursive: true });
     fs.renameSync(req.file.path, uploadPath);
     runtimeEntry.eventExcelOverridePath = uploadPath;
     saveEnvironmentRuntimeConfig();
-    envState.excelReader.load(uploadPath);
-    triggerUiRefreshAfterExcelReload(envKey, 'manual Event.xlsx upload');
+    if (!await pollEnvironment(envKey)) throw new Error(runtimeState.lastPollError);
     const activities = buildTypedActivities(envKey);
     return res.json({
       ok: true,
@@ -1459,7 +852,7 @@ io.use((socket, next) => {
 io.on('connection', (socket) => {
   console.log(`Client connected  (id: ${socket.id})`);
 
-  socket.emit('sheet:update', { environment: DEFAULT_ENVIRONMENT });
+  socket.emit('calendar:update', { environment: DEFAULT_ENVIRONMENT });
 
   socket.on('disconnect', () => {
     console.log(`Client disconnected (id: ${socket.id})`);
@@ -1477,25 +870,13 @@ server.listen(PORT, '0.0.0.0', async () => {
 
   Object.keys(ENVIRONMENT_DEFS).forEach((envKey) => {
     loadActivitySnapshotFromDisk(envKey);
-    getEnvironmentState(envKey).excelReader.load(getEnvironmentEventExcelPath(envKey));
   });
 
-  try {
-    await poll();
-    runtimeState.initialLoadComplete = true;
-    runtimeState.lastPollSuccessAt = new Date().toISOString();
-    runtimeState.lastPollError = '';
-    logger.info('initial_data_loaded', {
-      environments: Object.keys(ENVIRONMENT_DEFS).map((envKey) => ({
-        key: envKey,
-        activities: getEnvironmentState(envKey).cachedActivitiesSnapshot.length,
-        spreadsheets: getEnvironmentState(envKey).cachedDataList.length,
-      })),
-    });
-  } catch (err) {
-    runtimeState.lastPollError = err.message;
-    logger.error('initial_data_load_failed', { error: err.message });
-  }
+  const loaded = await poll();
+  logger.info(loaded ? 'initial_data_loaded' : 'initial_data_unavailable', {
+    source: 'excel',
+    activities: buildTypedActivities(DEFAULT_ENVIRONMENT).length,
+  });
 
   triggerAlphaSync();
 

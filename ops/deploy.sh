@@ -35,6 +35,8 @@ fi
 
 if [[ -n "${RELEASE_DIR}" ]]; then
   [[ -d "${RELEASE_DIR}" ]] || fail "Release directory not found: ${RELEASE_DIR}"
+  log "Validating persisted RCT Excel source before replacing the running release"
+  NODE_PATH="${APP_DIR}/node_modules" node "${RELEASE_DIR}/scripts/check-excel-source.js" "${APP_DIR}"
   log "Syncing release bundle from ${RELEASE_DIR} to ${APP_DIR}"
   rsync -a --delete \
     --exclude '.env' \
@@ -82,9 +84,18 @@ fi
 
 pm2 save
 
-log "Running health check on http://127.0.0.1:${APP_PORT}/healthz"
+log "Checking readiness and a successful live Excel read"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if curl --fail --silent "http://127.0.0.1:${APP_PORT}/healthz" >/dev/null; then
+  if curl --fail --silent "http://127.0.0.1:${APP_PORT}/readyz" >/dev/null && \
+    curl --fail --silent "http://127.0.0.1:${APP_PORT}/healthz" | node -e '
+      let input = "";
+      process.stdin.on("data", chunk => input += chunk);
+      process.stdin.on("end", () => {
+        const health = JSON.parse(input);
+        if (health.dataSource !== "excel" || !health.initialLoadComplete || health.lastPollError || health.usingSnapshot) process.exit(1);
+        console.log(JSON.stringify(health));
+      });
+    '; then
     break
   fi
   if [[ "${attempt}" -eq 10 ]]; then
@@ -93,7 +104,7 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   sleep 2
 done
 
-CURRENT_REV="$(git rev-parse --short HEAD 2>/dev/null || true)"
+CURRENT_REV="${RELEASE_REV:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
 if [[ -n "${CURRENT_REV}" ]]; then
   log "Deployment finished successfully at revision ${CURRENT_REV}"
 else
