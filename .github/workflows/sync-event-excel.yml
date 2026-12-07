@@ -1,0 +1,58 @@
+name: Sync CNSBT Event Excel
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha256:
+        description: SHA-256 of the CNSBT Event.xlsx upload
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SERVER_HOST: ${{ secrets.SERVER_HOST }}
+      SERVER_USER: ${{ secrets.SERVER_USER }}
+      SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+      SERVER_PORT: ${{ secrets.SERVER_PORT }}
+      SERVER_APP_DIR: ${{ secrets.SERVER_APP_DIR }}
+      EXPECTED_SHA256: ${{ inputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare encrypted upload
+        env:
+          UPLOAD_PART_1: ${{ secrets.EVENT_EXCEL_UPLOAD_PART_1 }}
+          UPLOAD_PART_2: ${{ secrets.EVENT_EXCEL_UPLOAD_PART_2 }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ -n "$UPLOAD_PART_1" && -n "$UPLOAD_PART_2" ]]
+          printf '%s%s' "$UPLOAD_PART_1" "$UPLOAD_PART_2" | base64 --decode > "$RUNNER_TEMP/CNSBT-Event.xlsx"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$RUNNER_TEMP/CNSBT-Event.xlsx" | sha256sum --check
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "${SERVER_PORT:-22}" -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+      - name: Install and verify CNSBT Excel
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          REMOTE_FILE="/tmp/cnsbt-event-${GITHUB_RUN_ID}.xlsx"
+          scp -i ~/.ssh/id_ed25519 -P "${SERVER_PORT:-22}" "$RUNNER_TEMP/CNSBT-Event.xlsx" "${SERVER_USER}@${SERVER_HOST}:${REMOTE_FILE}"
+          ssh -i ~/.ssh/id_ed25519 -p "${SERVER_PORT:-22}" "${SERVER_USER}@${SERVER_HOST}" \
+            "APP_DIR='${SERVER_APP_DIR:-/opt/gng-activity-calendar}' INCOMING_FILE='$REMOTE_FILE' EXPECTED_SHA256='$EXPECTED_SHA256' bash -s" < ops/sync-event-excel.sh
+      - name: Clean up temporary credentials and upload
+        if: always()
+        shell: bash
+        run: rm -f ~/.ssh/id_ed25519 "$RUNNER_TEMP/CNSBT-Event.xlsx"

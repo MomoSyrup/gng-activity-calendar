@@ -7,10 +7,14 @@
 ```env
 PORT=3000
 POLL_INTERVAL=30000
-EVENT_EXCEL_PATH=D:\P4\Branches\RCT\Excel\Event.xlsx
+EVENT_EXCEL_PATH=D:\P4\Branches\CNSBT\Excel\Event.xlsx
 ```
 
 Linux 上可设置 `EVENT_EXCEL_PATH=/opt/gng-activity-calendar/data/Event.xlsx`。不需要启用 Google Sheets API、配置 Sheet ID 或获取 refresh token。
+
+本机当前使用 P4 CNSBT 文件。线上使用同步副本 `data/uploads/cnsbt-Event.xlsx`，由 RCT 的上传覆盖路径指向该文件；Linux 不能直接访问本机 D 盘。此次同步不包含后续 P4 自动同步。
+
+手动同步可运行 `Sync CNSBT Event Excel` 工作流：将文件 Base64 分成两个小于 48 KB 的片段，临时保存到 `EVENT_EXCEL_UPLOAD_PART_1`、`EVENT_EXCEL_UPLOAD_PART_2` Actions secrets，以文件 SHA-256 作为工作流输入。流程会校验文件、备份配置、重启并验证活动数量，失败时恢复原配置。运行结束后删除这两个临时 secrets，勿将 Excel 内容提交到代码仓库。
 
 文件优先级：RCT 的 `eventExcelOverridePath`（网页上传自动设置）→ `EVENT_EXCEL_PATH` → 项目下的 `data/Event.xlsx`。
 
