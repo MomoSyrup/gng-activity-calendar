@@ -34,8 +34,6 @@
       </div>
     </header>
 
-    <section class="environment-switcher" id="environment-switcher"></section>
-
     <nav class="tabs" id="tabs"></nav>
 
     <section class="auth-gate" id="auth-gate" hidden>
@@ -154,7 +152,7 @@
           <div class="inspection-source-grid">
         <div class="ops-panel environment-config-panel">
           <div class="environment-config-head">
-            <h3>Environment Data Source</h3>
+            <h3>RCT Data Source</h3>
             <p id="environment-config-summary" class="event-upload-desc"></p>
           </div>
           <div id="rct-sheet-config" hidden>
@@ -241,6 +239,16 @@
         <button class="changelog-close" id="changelog-close">&times;</button>
       </div>
       <div class="changelog-body">
+        <div class="changelog-entry">
+          <div class="changelog-version">
+            <span class="changelog-ver-tag">RCT 单环境调整</span>
+            <span class="changelog-date">2026-12-07</span>
+          </div>
+          <ul class="changelog-list">
+            <li>移除 DEV 环境及切换入口，日历、数据巡检、上传和推送统一使用 RCT</li>
+            <li>沿用 RCT 数据源、上传文件和活动快照；保留原有登录与管理员权限</li>
+          </ul>
+        </div>
         <div class="changelog-entry">
           <div class="changelog-version">
             <span class="changelog-ver-tag">v0.4.0</span>

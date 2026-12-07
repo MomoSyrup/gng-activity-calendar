@@ -216,39 +216,6 @@ h1 {
   min-height: 40px;
 }
 
-.environment-switcher {
-  display: flex;
-  gap: 0.75rem;
-  margin: 0 0 1rem;
-  flex-wrap: wrap;
-}
-
-.environment-switcher .env-chip {
-  border: 1px solid var(--panel-border, rgba(255,255,255,0.12));
-  background: var(--panel-bg, rgba(15,23,42,0.72));
-  color: var(--text-primary, #fff);
-  border-radius: 999px;
-  padding: 0.7rem 1rem;
-  min-width: 180px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.environment-switcher .env-chip.active {
-  border-color: var(--accent, #60a5fa);
-  box-shadow: 0 0 0 1px rgba(96,165,250,0.35);
-}
-
-.environment-switcher .env-chip strong,
-.environment-switcher .env-chip small {
-  display: block;
-}
-
-.environment-switcher .env-chip small {
-  margin-top: 0.2rem;
-  opacity: 0.72;
-}
-
 .environment-config-panel {
   margin-bottom: 1rem;
 }

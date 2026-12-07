@@ -4,6 +4,9 @@ GNG 活动日历是一个基于 Node.js 的活动聚合服务。它会从多份 
 
 当前线上版本已不是最早的“单一 Sheet 实时同步网页”形态，项目的真实能力和部署方式以本文档与代码为准。
 
+项目现仅保留 RCT：Google Sheets 提供排期，RCT 的 `Event.xlsx` 补充活动配置。网页不再提供环境切换；日历、上传、数据源配置与推送统一使用 RCT。
+现有 `data/environment-config.json` 中的 `environments.rct`、`data/activity-snapshot-rct.json` 和 RCT 上传文件继续沿用；旧 DEV 配置及快照不再加载，保存配置时只写入 RCT。
+
 ## 当前能力
 
 - 聚合多份 Google Sheets 活动数据
@@ -121,6 +124,8 @@ GNG 活动日历是一个基于 Node.js 的活动聚合服务。它会从多份 
 
 说明：
 
+- 数据接口默认使用 RCT，兼容显式 `env=rct`；其他环境参数返回 HTTP 400。旧网页链接中的环境参数会被移除，其余筛选条件保留。
+- `/api/environment-config` 支持读取 RCT 数据源配置；管理员和 Owner 可通过 POST 更新来源。Excel 上传同样要求管理员或 Owner 权限。
 - `/api/seatalk-push` 和 `/api/seatalk-image-push` 会校验请求头 `x-internal-key`，其值需等于 `SEATALK_SIGNING_SECRET`。
 
 ## 前端说明

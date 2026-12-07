@@ -109,6 +109,8 @@ GOOGLE_REFRESH_TOKEN=xxxx
 
 项目支持通过 `Event.xlsx` 补齐活动类型与 Event 配置。
 
+当前仅运行 RCT。已有 RCT 配置和快照可继续使用，旧 DEV 配置与快照不会被加载。网页上传固定写入 `data/uploads/rct-Event.xlsx`，需要使用管理员或 Owner 账号。
+
 有两种方式：
 
 ### 方式 A：直接放到默认路径

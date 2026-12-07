@@ -46,12 +46,6 @@ const DEFAULT_ENVIRONMENT = 'rct';
 const DEFAULT_CONFIG_CALENDAR_SHEET = '1.0 event calendar';
 const DEFAULT_CONFIG_ACTIVITY_SHEET = '活动配置';
 const ENVIRONMENT_DEFS = Object.freeze({
-  dev: {
-    key: 'dev',
-    label: 'DEV',
-    usesGoogleSheets: false,
-    defaultEventExcelPath: 'D:\\P4\\Dev\\Excel\\Event.xlsx',
-  },
   rct: {
     key: 'rct',
     label: 'RCT',
@@ -169,18 +163,6 @@ function normalizeSheetIdList(value) {
     .filter((item, index, list) => list.indexOf(item) === index);
 }
 
-function normalizeWorksheetList(value) {
-  const parts = Array.isArray(value)
-    ? value
-    : String(value || '')
-      .split(/[\n,，;；]+/);
-
-  return parts
-    .map((item) => String(item || '').trim())
-    .filter(Boolean)
-    .filter((item, index, list) => list.indexOf(item) === index);
-}
-
 function normalizePrimarySheetSources(value) {
   const rows = Array.isArray(value)
     ? value
@@ -261,13 +243,6 @@ function loadEnvironmentRuntimeConfig() {
 
   return {
     environments: {
-      dev: {
-        eventExcelOverridePath: environments.dev && environments.dev.eventExcelOverridePath
-          ? String(environments.dev.eventExcelOverridePath)
-          : '',
-        primarySheetIds: [],
-        configSheetId: '',
-      },
       rct: {
         eventExcelOverridePath: environments.rct && environments.rct.eventExcelOverridePath
           ? String(environments.rct.eventExcelOverridePath)
@@ -387,11 +362,6 @@ function getEnvironmentState(envKey) {
   return environmentStates[getEnvironmentDef(envKey).key];
 }
 
-function getRequestedEnvironmentKey(value) {
-  const normalized = String(value || '').trim().toLowerCase();
-  return ENVIRONMENT_DEFS[normalized] ? normalized : DEFAULT_ENVIRONMENT;
-}
-
 function shouldUseSecureCookies() {
   return /^https:\/\//i.test(env.CALENDAR_PUBLIC_URL || '');
 }
@@ -495,10 +465,19 @@ function getNextPathFromRequest(req) {
   return '/';
 }
 
-function getRequestEnvironmentKey(req) {
-  const fromQuery = req && req.query ? req.query.env : '';
-  const fromBody = req && req.body ? req.body.env : '';
-  return getRequestedEnvironmentKey(fromQuery || fromBody || DEFAULT_ENVIRONMENT);
+function requireRctEnvironment(req, res, next) {
+  const values = [req.query && req.query.env, req.body && req.body.env];
+  const supported = values.every((value) => value === undefined || (
+    typeof value === 'string' && ['', DEFAULT_ENVIRONMENT].includes(value.trim().toLowerCase())
+  ));
+  if (!supported) {
+    if (req.file) fs.unlink(req.file.path, () => {});
+    return res.status(400).json({
+      error: 'unsupported_environment',
+      message: 'Only RCT is supported.',
+    });
+  }
+  return next();
 }
 
 function requireAuthForApi(req, res, next) {
@@ -648,38 +627,6 @@ async function fetchSpreadsheet(spreadsheetId, sheetFilter) {
   return result;
 }
 
-async function fetchPrimarySheetsForEnvironment(envKey) {
-  const envDef = getEnvironmentDef(envKey);
-  if (!envDef.usesGoogleSheets) return [];
-
-  const sheetIds = getEnvironmentPrimarySheetIds(envKey);
-  if (sheetIds.length === 0) return [];
-
-  return Promise.all(
-    sheetIds.map(async (spreadsheetId) => ({
-      spreadsheetId,
-      data: await fetchSpreadsheet(spreadsheetId),
-    }))
-  );
-}
-
-async function fetchConfigSheetsForEnvironment(envKey) {
-  const configSheetId = getEnvironmentConfigSheetId(envKey);
-  if (!configSheetId) return { calendarRows: null, configRows: null };
-
-  try {
-    const targets = ['1.0 event calendar', '娲诲姩閰嶇疆'];
-    const data = await fetchSpreadsheet(configSheetId, (name) => targets.includes(name));
-    return {
-      calendarRows: data.sheets['1.0 event calendar'] || null,
-      configRows: data.sheets['娲诲姩閰嶇疆'] || null,
-    };
-  } catch (err) {
-    logger.error('sheet2_fetch_failed', { environment: envKey, error: err.message });
-    return { calendarRows: null, configRows: null };
-  }
-}
-
 function normalizeWorksheetList(value) {
   const parts = Array.isArray(value)
     ? value
@@ -692,9 +639,6 @@ function normalizeWorksheetList(value) {
 }
 
 async function fetchPrimarySheetsForEnvironment(envKey) {
-  const envDef = getEnvironmentDef(envKey);
-  if (!envDef.usesGoogleSheets) return [];
-
   const sources = getEnvironmentPrimarySheetSources(envKey);
   if (sources.length === 0) return [];
 
@@ -762,41 +706,35 @@ async function pollEnvironment(envKey) {
       configCalendarRowCount: 0,
     };
 
-    let nextDataList = [];
-    if (envDef.usesGoogleSheets) {
-      const [dataList, sheet2] = await Promise.all([
-        fetchPrimarySheetsForEnvironment(envKey),
-        includeConfigSource
-          ? fetchConfigSheetsForEnvironment(envKey)
-          : Promise.resolve({ calendarRows: null, configRows: null }),
-      ]);
+    const [dataList, sheet2] = await Promise.all([
+      fetchPrimarySheetsForEnvironment(envKey),
+      includeConfigSource
+        ? fetchConfigSheetsForEnvironment(envKey)
+        : Promise.resolve({ calendarRows: null, configRows: null }),
+    ]);
 
-      nextDataList = dataList;
-      envState.cachedCalendarRows = sheet2.calendarRows || null;
-      envState.cachedConfigRows = sheet2.configRows || null;
-      envState.lastReadSummary.primarySources = dataList.map((entry) => ({
-        spreadsheetId: entry.spreadsheetId,
-        requestedSheets: entry.sourceEntries || [],
-        sheetNames: entry.data && Array.isArray(entry.data.sheetNames) ? entry.data.sheetNames : [],
-        rowCount: countSheetRows(entry.data && entry.data.sheets),
-      }));
-      envState.lastReadSummary.primaryRowCount = envState.lastReadSummary.primarySources.reduce(
-        (sum, entry) => sum + entry.rowCount,
-        0
-      );
-      if (includeConfigSource) {
-        const configSource = getEnvironmentConfigSource(envKey);
-        envState.lastReadSummary.configSource = {
-          spreadsheetId: configSource.spreadsheetId,
-          calendarWorksheet: configSource.calendarWorksheet,
-          configWorksheet: configSource.configWorksheet,
-        };
-        envState.lastReadSummary.configCalendarRowCount = Array.isArray(sheet2.calendarRows) ? sheet2.calendarRows.length : 0;
-        envState.lastReadSummary.configRowCount = Array.isArray(sheet2.configRows) ? sheet2.configRows.length : 0;
-      }
-    } else {
-      envState.cachedCalendarRows = null;
-      envState.cachedConfigRows = null;
+    const nextDataList = dataList;
+    envState.cachedCalendarRows = sheet2.calendarRows || null;
+    envState.cachedConfigRows = sheet2.configRows || null;
+    envState.lastReadSummary.primarySources = dataList.map((entry) => ({
+      spreadsheetId: entry.spreadsheetId,
+      requestedSheets: entry.sourceEntries || [],
+      sheetNames: entry.data && Array.isArray(entry.data.sheetNames) ? entry.data.sheetNames : [],
+      rowCount: countSheetRows(entry.data && entry.data.sheets),
+    }));
+    envState.lastReadSummary.primaryRowCount = envState.lastReadSummary.primarySources.reduce(
+      (sum, entry) => sum + entry.rowCount,
+      0
+    );
+    if (includeConfigSource) {
+      const configSource = getEnvironmentConfigSource(envKey);
+      envState.lastReadSummary.configSource = {
+        spreadsheetId: configSource.spreadsheetId,
+        calendarWorksheet: configSource.calendarWorksheet,
+        configWorksheet: configSource.configWorksheet,
+      };
+      envState.lastReadSummary.configCalendarRowCount = Array.isArray(sheet2.calendarRows) ? sheet2.calendarRows.length : 0;
+      envState.lastReadSummary.configRowCount = Array.isArray(sheet2.configRows) ? sheet2.configRows.length : 0;
     }
 
     const previousDataJson = envState.cachedDataListJson;
@@ -821,9 +759,7 @@ async function pollEnvironment(envKey) {
         clients: io.engine.clientsCount,
       });
       io.emit('sheet:update', { environment: envKey });
-      if (envKey === 'rct') {
-        triggerAlphaSync();
-      }
+      triggerAlphaSync();
     }
 
     runtimeState.lastPollSuccessAt = new Date().toISOString();
@@ -835,9 +771,7 @@ async function pollEnvironment(envKey) {
 }
 
 async function poll() {
-  await Promise.all(
-    Object.keys(ENVIRONMENT_DEFS).map((envKey) => pollEnvironment(envKey))
-  );
+  await pollEnvironment(DEFAULT_ENVIRONMENT);
 }
 
 // --------------- SeaTalk Bot Callback ---------------
@@ -1039,8 +973,10 @@ const staticAssetOptions = {
 app.use('/shared', express.static(path.join(__dirname, 'shared'), staticAssetOptions));
 app.use(express.static(path.join(__dirname, 'public'), staticAssetOptions));
 
+app.use(['/api/data', '/api/calendar', '/api/environment-config', '/api/event-upload'], requireRctEnvironment);
+
 app.get('/api/data', requireAuthForApi, (req, res) => {
-  const envKey = getRequestEnvironmentKey(req);
+  const envKey = DEFAULT_ENVIRONMENT;
   const envState = getEnvironmentState(envKey);
   res.json({
     environment: buildEnvironmentView(envKey),
@@ -1049,7 +985,7 @@ app.get('/api/data', requireAuthForApi, (req, res) => {
 });
 
 app.get('/api/environment-config', requireAuthForApi, (req, res) => {
-  const envKey = getRequestEnvironmentKey(req);
+  const envKey = DEFAULT_ENVIRONMENT;
   res.json({
     environment: buildEnvironmentView(envKey),
   });
@@ -1081,13 +1017,8 @@ app.patch('/api/admin/users/:accountId/role', requireAuthForApi, requireUserMana
   }
 });
 
-app.post('/api/environment-config', requireAuthForApi, requireDataManager, express.json({ limit: '256kb' }), async (req, res) => {
-  const envKey = getRequestEnvironmentKey(req);
-  const envDef = getEnvironmentDef(envKey);
-
-  if (!envDef.usesGoogleSheets) {
-    return res.status(400).json({ error: 'google_sheet_config_not_supported_for_environment' });
-  }
+app.post('/api/environment-config', requireAuthForApi, requireDataManager, express.json({ limit: '256kb' }), requireRctEnvironment, async (req, res) => {
+  const envKey = DEFAULT_ENVIRONMENT;
 
   const primarySheetSources = normalizePrimarySheetSources(req.body && req.body.primarySheetSources);
   const configSource = normalizeConfigSheetSource(req.body && req.body.configSource);
@@ -1356,41 +1287,8 @@ function supplementWeekendSupply(envState, activities) {
   return activities;
 }
 
-function buildActivitiesFromExcelOnly(envState) {
-  const settings = envState.excelReader.getEventSettings();
-  const typeMap = envState.excelReader.getEventTypes();
-  return settings.map((setting) => {
-    const eventId = setting.eventId;
-    const excelName = setting.note || setting.name || '';
-    const matchedTypes = typeMap[eventId] || [];
-    return {
-      name: excelName || `Event ${eventId}`,
-      source: 'EventSetting',
-      category: 'Event.xlsx',
-      startDate: setting.startDate || null,
-      endDate: setting.endDate || setting.startDate || null,
-      rewards: [],
-      eventId,
-      excelName,
-      types: matchedTypes.length > 0
-        ? matchedTypes
-        : classifyUntyped(envState, eventId, setting.note, setting.name, excelName, 'Event.xlsx'),
-    };
-  });
-}
-
 function buildTypedActivities(envKey) {
   const envState = getEnvironmentState(envKey);
-  const envDef = getEnvironmentDef(envKey);
-
-  if (!envDef.usesGoogleSheets) {
-    let activities = buildActivitiesFromExcelOnly(envState);
-    activities = activities.filter((activity) => !isExcludedActivityName(activity.name || ''));
-    activities = applyManualDateCorrections(activities);
-    if (activities.length > 0) envState.cachedActivitiesSnapshot = activities;
-    return activities;
-  }
-
   if (!envState.cachedDataList || envState.cachedDataList.length === 0) {
     let fallback = Array.isArray(envState.cachedActivitiesSnapshot) ? envState.cachedActivitiesSnapshot : [];
     fallback = fallback.filter((activity) => !isExcludedActivityName((activity && activity.name) || ''));
@@ -1481,9 +1379,7 @@ function triggerUiRefreshAfterExcelReload(envKey, reason) {
     const typed = buildTypedActivities(envKey);
     saveActivitySnapshot(envKey, typed, reason || 'event-reload');
     io.emit('sheet:update', { environment: envKey });
-    if (envKey === 'rct') {
-      triggerAlphaSync();
-    }
+    triggerAlphaSync();
     console.log(
       `[excel-reader] Reload triggered by ${reason} – pushing update to ${io.engine.clientsCount} client(s)`
     );
@@ -1498,7 +1394,7 @@ function isExcelFilename(name) {
 
 app.get('/api/calendar', requireAuthForApi, (req, res) => {
   try {
-    const envKey = getRequestEnvironmentKey(req);
+    const envKey = DEFAULT_ENVIRONMENT;
     const activities = buildTypedActivities(envKey);
     res.json({
       environment: buildEnvironmentView(envKey),
@@ -1510,8 +1406,8 @@ app.get('/api/calendar', requireAuthForApi, (req, res) => {
   }
 });
 
-app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.single('eventFile'), (req, res) => {
-  const envKey = getRequestEnvironmentKey(req);
+app.post('/api/event-upload', requireAuthForApi, requireDataManager, upload.single('eventFile'), requireRctEnvironment, (req, res) => {
+  const envKey = DEFAULT_ENVIRONMENT;
   const envState = getEnvironmentState(envKey);
   if (!req.file) return res.status(400).json({ error: '请先选择 Event.xlsx 文件' });
 

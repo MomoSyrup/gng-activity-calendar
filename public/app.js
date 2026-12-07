@@ -7,7 +7,6 @@
 
   var statusEl = document.getElementById('status');
   var statusLabel = statusEl ? statusEl.querySelector('.label') : null;
-  var environmentSwitcherEl = document.getElementById('environment-switcher');
   var tabsEl = document.getElementById('tabs');
   var healthStripEl = document.getElementById('health-strip');
   var changeBannerEl = document.getElementById('change-banner');
@@ -76,11 +75,6 @@
     { key: '__upcoming__', className: 'tab-upcoming', label: '即将开始' },
     { key: '__operations__', className: 'tab-operations', label: '运营视角' },
     { key: '__config__', className: 'tab-config', label: '数据巡检' },
-  ];
-
-  var ENVIRONMENT_DEFS = [
-    { key: 'dev', label: 'DEV', caption: 'Event.xlsx only' },
-    { key: 'rct', label: 'RCT', caption: 'Google Sheets + Event.xlsx' },
   ];
 
   var QUICK_VIEW_DEFS = [
@@ -169,7 +163,6 @@
   var googleAuthRetryAttempts = 0;
 
   var state = {
-    activeEnvironment: 'rct',
     inspectionSection: 'source',
     activeTab: '__calendar__',
     quickView: 'all',
@@ -221,9 +214,9 @@
     if (!tabsEl || !calendarView || !typeFilterBarEl) return;
 
     restoreStateFromUrl();
+    syncUrlState();
     initThemeToggle();
     initChangelogModal();
-    initEnvironmentSwitcher();
     initTabs();
     initFilterControls();
     initTypeFilterBar();
@@ -235,7 +228,6 @@
     initEnvironmentConfigPanel();
     initUserAdminPanel();
 
-    renderEnvironmentSwitcher();
     renderTabs();
     switchView();
     syncFilterControls();
@@ -729,42 +721,6 @@
     });
   }
 
-  function getActiveEnvironment() {
-    return state.activeEnvironment || 'rct';
-  }
-
-  function initEnvironmentSwitcher() {
-    if (!environmentSwitcherEl) return;
-    environmentSwitcherEl.addEventListener('click', function (event) {
-      var button = event.target.closest('.env-chip');
-      if (!button) return;
-      var nextEnv = button.getAttribute('data-environment') || 'rct';
-      if (nextEnv === state.activeEnvironment) return;
-      state.activeEnvironment = nextEnv;
-      state.environmentConfig = null;
-      state.calYear = null;
-      state.calMonth = null;
-      state.selectedDate = null;
-      renderEnvironmentSwitcher();
-      renderEnvironmentConfigPanel();
-      refreshAllData('environment-switch');
-      syncUrlState();
-    });
-  }
-
-  function renderEnvironmentSwitcher() {
-    if (!environmentSwitcherEl) return;
-    var html = '';
-    ENVIRONMENT_DEFS.forEach(function (item) {
-      var active = item.key === getActiveEnvironment();
-      html += '<button class="env-chip' + (active ? ' active' : '') + '" type="button" data-environment="' + item.key + '">';
-      html += '<strong>' + escapeHtml(item.label) + '</strong>';
-      html += '<small>' + escapeHtml(item.caption) + '</small>';
-      html += '</button>';
-    });
-    environmentSwitcherEl.innerHTML = html;
-  }
-
   function initEnvironmentConfigPanel() {
     if (rctPrimarySheetIdsEl) {
       rctPrimarySheetIdsEl.placeholder = 'One source per line: spreadsheetId|worksheetName|block-or-gantt';
@@ -787,50 +743,48 @@
   function renderEnvironmentConfigPanel() {
     if (!environmentConfigSummaryEl) return;
     var config = state.environmentConfig;
-    var envKey = getActiveEnvironment();
     if (!config || !config.environment) {
-      environmentConfigSummaryEl.textContent = 'Loading current environment source settings...';
-      if (rctSheetConfigEl) rctSheetConfigEl.hidden = envKey !== 'rct';
+      environmentConfigSummaryEl.textContent = 'Loading RCT source settings...';
+      if (rctSheetConfigEl) rctSheetConfigEl.hidden = false;
       renderEventUploadAccess();
       return;
     }
 
     var info = config.environment;
-    var summary = info.label + ' uses ' + (info.usesGoogleSheets ? 'Google Sheets + Event.xlsx' : 'Event.xlsx only');
+    var summary = 'RCT uses Google Sheets + Event.xlsx';
     summary += '. Current Event path: ' + (info.eventExcelPath || 'not set');
     if (info.eventExcelOverrideActive) summary += ' (manual upload override active)';
     environmentConfigSummaryEl.textContent = summary;
 
-    if (rctSheetConfigEl) rctSheetConfigEl.hidden = envKey !== 'rct';
-    if (envKey === 'rct') {
-      if (rctPrimarySheetIdsEl) {
-        rctPrimarySheetIdsEl.value = Array.isArray(info.primarySheetSources)
-          ? info.primarySheetSources.map(function (source) {
-            return [
-              source.spreadsheetId || '',
-              source.worksheet || '',
-              source.mode || 'block',
-            ].join('|');
-          }).join('\n')
-          : '';
-      }
-      if (rctConfigSheetIdEl) {
-        rctConfigSheetIdEl.value = info.configSource && info.configSource.spreadsheetId ? info.configSource.spreadsheetId : '';
-      }
-      if (rctCalendarSheetNameEl) {
-        rctCalendarSheetNameEl.value = info.configSource && info.configSource.calendarWorksheet
-          ? info.configSource.calendarWorksheet
-          : '1.0 event calendar';
-      }
-      if (rctConfigSheetNameEl) {
-        rctConfigSheetNameEl.value = info.configSource && info.configSource.configWorksheet
-          ? info.configSource.configWorksheet
-          : '活动配置';
-      }
-      if (rctIncludeConfigSourceEl) {
-        rctIncludeConfigSourceEl.checked = info.includeConfigSource !== false;
-      }
+    if (rctSheetConfigEl) rctSheetConfigEl.hidden = false;
+    if (rctPrimarySheetIdsEl) {
+      rctPrimarySheetIdsEl.value = Array.isArray(info.primarySheetSources)
+        ? info.primarySheetSources.map(function (source) {
+          return [
+            source.spreadsheetId || '',
+            source.worksheet || '',
+            source.mode || 'block',
+          ].join('|');
+        }).join('\n')
+        : '';
     }
+    if (rctConfigSheetIdEl) {
+      rctConfigSheetIdEl.value = info.configSource && info.configSource.spreadsheetId ? info.configSource.spreadsheetId : '';
+    }
+    if (rctCalendarSheetNameEl) {
+      rctCalendarSheetNameEl.value = info.configSource && info.configSource.calendarWorksheet
+        ? info.configSource.calendarWorksheet
+        : '1.0 event calendar';
+    }
+    if (rctConfigSheetNameEl) {
+      rctConfigSheetNameEl.value = info.configSource && info.configSource.configWorksheet
+        ? info.configSource.configWorksheet
+        : '活动配置';
+    }
+    if (rctIncludeConfigSourceEl) {
+      rctIncludeConfigSourceEl.checked = info.includeConfigSource !== false;
+    }
+
 
     var allowDataChanges = canManageData();
     if (rctPrimarySheetIdsEl) rctPrimarySheetIdsEl.disabled = !allowDataChanges;
@@ -1199,7 +1153,6 @@
   function initEventUploadPanel() {
     if (eventUpload.initEventUploadPanel) {
       eventUpload.initEventUploadPanel({
-        getEnvironment: getActiveEnvironment,
         canManageData: canManageData,
         onSuccess: function () {
           refreshAllData('upload');
@@ -1246,7 +1199,7 @@
       status.textContent = '上传中，请稍候...';
       status.className = 'upload-status';
 
-      fetch('/api/event-upload?env=' + encodeURIComponent(getActiveEnvironment()), { method: 'POST', body: fd })
+      fetch('/api/event-upload', { method: 'POST', body: fd })
         .then(function (res) {
           return res.json().then(function (json) {
             if (!res.ok) throw new Error(json.error || '上传失败');
@@ -1344,7 +1297,7 @@
           state.userDirectory.loading = false;
           renderUserAdminPanel();
         }
-        if (results[0].status === 'fulfilled' && (triggerSource === 'initial' || triggerSource === 'environment-switch')) {
+        if (results[0].status === 'fulfilled' && triggerSource === 'initial') {
           window.requestAnimationFrame(function () {
             renderCalendar();
           });
@@ -1359,7 +1312,6 @@
     syncAuthLockState();
     renderAuthChrome();
     renderAuthGate();
-    renderEnvironmentSwitcher();
     renderEnvironmentConfigPanel();
     renderUserAdminPanel();
     renderInspectionNav();
@@ -1458,17 +1410,16 @@
 
     var readyPayload = state.health.readyz || {};
     var healthPayload = state.health.healthz || {};
-    var envKey = getActiveEnvironment();
     var ready = !!readyPayload.ready;
     var pollHealthy = !!healthPayload.lastPollSuccessAt && !healthPayload.lastPollError;
     var snapshotCount = Number(
       healthPayload.snapshotActivities && typeof healthPayload.snapshotActivities === 'object'
-        ? healthPayload.snapshotActivities[envKey] || 0
+        ? healthPayload.snapshotActivities.rct || 0
         : healthPayload.snapshotActivities || 0
     );
     var cachedSheetCount = Number(
       healthPayload.cachedSheetCount && typeof healthPayload.cachedSheetCount === 'object'
-        ? healthPayload.cachedSheetCount[envKey] || 0
+        ? healthPayload.cachedSheetCount.rct || 0
         : healthPayload.cachedSheetCount || 0
     );
 
@@ -1734,7 +1685,7 @@
 
   function syncCalendarMonthToActivities(activities, triggerSource) {
     if (!Array.isArray(activities) || activities.length === 0) return;
-    if (triggerSource !== 'initial' && triggerSource !== 'environment-switch') return;
+    if (triggerSource !== 'initial') return;
 
     initCalendarMonth();
 
@@ -2192,15 +2143,14 @@
 
     var healthPayload = state.health.healthz || {};
     var readyPayload = state.health.readyz || {};
-    var envKey = getActiveEnvironment();
     var snapshotCount = Number(
       healthPayload.snapshotActivities && typeof healthPayload.snapshotActivities === 'object'
-        ? healthPayload.snapshotActivities[envKey] || 0
+        ? healthPayload.snapshotActivities.rct || 0
         : healthPayload.snapshotActivities || 0
     );
     var cachedSheetCount = Number(
       healthPayload.cachedSheetCount && typeof healthPayload.cachedSheetCount === 'object'
-        ? healthPayload.cachedSheetCount[envKey] || 0
+        ? healthPayload.cachedSheetCount.rct || 0
         : healthPayload.cachedSheetCount || 0
     );
 
@@ -2697,7 +2647,7 @@
   }
 
   function fetchCalendarData() {
-    return fetch('/api/calendar?env=' + encodeURIComponent(getActiveEnvironment()), {
+    return fetch('/api/calendar', {
       headers: {
         'X-Next-Path': buildCurrentPath(),
       },
@@ -2715,7 +2665,7 @@
   }
 
   function fetchEnvironmentConfig() {
-    return fetch('/api/environment-config?env=' + encodeURIComponent(getActiveEnvironment()), {
+    return fetch('/api/environment-config', {
       headers: {
         'X-Next-Path': buildCurrentPath(),
       },
@@ -2822,7 +2772,7 @@
   }
 
   function saveEnvironmentConfig() {
-    if (getActiveEnvironment() !== 'rct' || !rctSheetConfigStatusEl) return;
+    if (!rctSheetConfigStatusEl) return;
     if (!canManageData()) {
       rctSheetConfigStatusEl.textContent = 'Only admins and the owner can update Google Sheet sources.';
       rctSheetConfigStatusEl.className = 'upload-status error';
@@ -2840,7 +2790,6 @@
         'X-Next-Path': buildCurrentPath(),
       },
       body: JSON.stringify({
-        env: 'rct',
         primarySheetSources: rctPrimarySheetIdsEl ? rctPrimarySheetIdsEl.value : '',
         includeConfigSource: rctIncludeConfigSourceEl ? !!rctIncludeConfigSourceEl.checked : true,
         configSource: {
@@ -3130,7 +3079,6 @@
 
   function restoreStateFromUrl() {
     var params = new URLSearchParams(window.location.search);
-    var envKey = params.get('env');
     var tab = params.get('tab');
     var quickView = params.get('quick');
     var type = params.get('type');
@@ -3138,7 +3086,6 @@
     var month = params.get('month');
     var selectedDate = params.get('date');
 
-    if (envKey && ENVIRONMENT_DEFS.some(function (item) { return item.key === envKey; })) state.activeEnvironment = envKey;
     if (tab && TAB_DEFS.some(function (item) { return item.key === tab; })) state.activeTab = tab;
     if (quickView && QUICK_VIEW_DEFS.some(function (item) { return item.key === quickView; })) state.quickView = quickView;
     if (type && (type === 'all' || FILTER_LABELS[type])) state.activeTypeFilter = type;
@@ -3159,7 +3106,6 @@
 
   function syncUrlState() {
     var params = new URLSearchParams();
-    if (state.activeEnvironment !== 'rct') params.set('env', state.activeEnvironment);
     if (state.activeTab !== '__calendar__') params.set('tab', state.activeTab);
     if (state.quickView !== 'all') params.set('quick', state.quickView);
     if (state.activeTypeFilter !== 'all') params.set('type', state.activeTypeFilter);

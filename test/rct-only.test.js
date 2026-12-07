@@ -1,0 +1,157 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const net = require('net');
+const { spawn } = require('child_process');
+const { once } = require('events');
+const { randomBytes } = require('crypto');
+const XLSX = require('xlsx');
+const appAuth = require('../lib/app-auth');
+
+test('RCT-only server preserves RCT data and rejects retired environments', { timeout: 30000 }, async (t) => {
+  const root = path.resolve(__dirname, '..');
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'gng-rct-only-'));
+  let child;
+  let logs = '';
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    assert.equal(path.dirname(path.resolve(fixture)), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(fixture).startsWith('gng-rct-only-'));
+    fs.rmSync(fixture, { recursive: true, force: true });
+  });
+
+  for (const file of ['server.js', 'parser.js', 'excel-reader.js', 'seatalk-bot.js', 'alpha-knowledge-sync.js', 'package.json']) {
+    fs.copyFileSync(path.join(root, file), path.join(fixture, file));
+  }
+  for (const dir of ['config', 'lib', 'shared', 'public']) {
+    fs.cpSync(path.join(root, dir), path.join(fixture, dir), { recursive: true });
+  }
+  const dataDir = path.join(fixture, 'data');
+  fs.mkdirSync(dataDir);
+  const configPath = path.join(dataDir, 'environment-config.json');
+  const rct = {
+    eventExcelOverridePath: path.join(fixture, 'missing-rct.xlsx'),
+    primarySheetSources: [],
+    includeConfigSource: false,
+    configSource: {},
+  };
+  fs.writeFileSync(configPath, JSON.stringify({ environments: { rct, dev: {
+    eventExcelOverridePath: path.join(fixture, 'must-not-read-dev.xlsx'),
+  } } }));
+  const rctActivities = [{ name: 'RCT fixture', startDate: '2026-12-01', endDate: '2026-12-31', types: [], rewards: [] }];
+  fs.writeFileSync(path.join(dataDir, 'activity-snapshot-rct.json'), JSON.stringify(rctActivities));
+  const devSnapshot = '[{"name":"Retired fixture"}]';
+  fs.writeFileSync(path.join(dataDir, 'activity-snapshot-dev.json'), devSnapshot);
+
+  const portServer = net.createServer();
+  portServer.listen(0, '127.0.0.1');
+  await once(portServer, 'listening');
+  const port = portServer.address().port;
+  await new Promise((resolve) => portServer.close(resolve));
+  const secret = randomBytes(32).toString('hex');
+  // Only OS-level variables are inherited; no real credentials or integrations.
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|windir|temp|tmp|home|userprofile)$/i.test(key)));
+  child = spawn(process.execPath, ['server.js'], {
+    cwd: fixture,
+    env: {
+      ...childEnv, NODE_PATH: path.join(root, 'node_modules'), PORT: String(port),
+      GOOGLE_CLIENT_ID: 'fixture', GOOGLE_CLIENT_SECRET: 'fixture', GOOGLE_REFRESH_TOKEN: 'fixture',
+      GOOGLE_LOGIN_ENABLED: 'true', GOOGLE_LOGIN_CLIENT_ID: 'fixture',
+      APP_SESSION_SECRET: secret, APP_OWNER_EMAILS: 'owner@example.invalid',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  child.stdout.on('data', (chunk) => { logs += chunk; });
+  child.stderr.on('data', (chunk) => { logs += chunk; });
+  const base = `http://127.0.0.1:${port}`;
+  async function request(route, options = {}, email = 'owner@example.invalid') {
+    const token = appAuth.createSignedToken({ sub: email, email, exp: Date.now() + 60000 }, secret);
+    return fetch(base + route, {
+      ...options,
+      headers: { Cookie: `${appAuth.SESSION_COOKIE_NAME}=${token}`, ...options.headers },
+      signal: AbortSignal.timeout(5000),
+    });
+  }
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (logs.includes('initial_data_loaded')) break;
+    assert.equal(child.exitCode, null, logs);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.match(logs, /initial_data_loaded/);
+
+  await t.test('loads only the RCT snapshot and reports only RCT health', async () => {
+    const response = await request('/api/calendar');
+    assert.equal(response.status, 200);
+    const calendar = await response.json();
+    assert.equal(calendar.environment.key, 'rct');
+    assert.deepEqual(calendar.activities, rctActivities);
+    const health = await (await request('/healthz')).json();
+    assert.deepEqual(health.snapshotActivities, { rct: 1 });
+    assert.deepEqual(health.cachedSheetCount, { rct: 0 });
+    assert.doesNotMatch(logs, /must-not-read-dev|"environment":"dev"/);
+    assert.equal((await request('/api/calendar?env=rct')).status, 200);
+  });
+
+  await t.test('rejects retired environments on reads and writes without changing RCT', async () => {
+    const before = fs.readFileSync(configPath, 'utf8');
+    for (const route of ['/api/calendar', '/api/data', '/api/environment-config', '/api/event-upload']) {
+      const response = await request(route + '?env=dev', { method: route === '/api/event-upload' ? 'POST' : 'GET' });
+      assert.equal(response.status, 400, route);
+      assert.equal((await response.json()).error, 'unsupported_environment');
+    }
+    const response = await request('/api/environment-config?env=rct', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ env: 'dev' }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), before);
+  });
+
+  await t.test('retains authentication and admin-only writes', async () => {
+    assert.equal((await fetch(base + '/api/calendar')).status, 401);
+    assert.equal((await request('/api/environment-config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    }, 'reader@example.invalid')).status, 403);
+    assert.equal((await request('/api/event-upload', { method: 'POST' }, 'reader@example.invalid')).status, 403);
+  });
+
+  await t.test('saves only RCT configuration when upgrading a legacy dual-environment config', async () => {
+    const response = await request('/api/environment-config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primarySheetSources: [], includeConfigSource: false, configSource: {} }),
+    });
+    assert.equal(response.status, 200);
+    const saved = JSON.parse(fs.readFileSync(configPath));
+    assert.deepEqual(Object.keys(saved.environments), ['rct']);
+    assert.equal(saved.environments.rct.eventExcelOverridePath, rct.eventExcelOverridePath);
+  });
+
+  await t.test('uploads target RCT and a multipart DEV selector cannot overwrite it', async () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([[], [], [], [], [], [1, 'fixture', 'RCT fixture', 46357, 46387]]), 'EventSetting');
+    const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    const form = new FormData();
+    form.append('eventFile', new Blob([bytes]), 'Event.xlsx');
+    const response = await request('/api/event-upload', { method: 'POST', body: form });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).environment, 'rct');
+    const uploadPath = path.join(dataDir, 'uploads', 'rct-Event.xlsx');
+    assert.deepEqual(fs.readFileSync(uploadPath), bytes);
+    const before = fs.readFileSync(configPath, 'utf8');
+    const retiredForm = new FormData();
+    retiredForm.append('eventFile', new Blob(['must not replace RCT']), 'Event.xlsx');
+    retiredForm.append('env', 'dev');
+    assert.equal((await request('/api/event-upload', { method: 'POST', body: retiredForm })).status, 400);
+    assert.deepEqual(fs.readFileSync(uploadPath), bytes);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), before);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'activity-snapshot-dev.json'), 'utf8'), devSnapshot);
+    assert.equal(fs.existsSync(path.join(dataDir, 'uploads', 'dev-Event.xlsx')), false);
+  });
+});
