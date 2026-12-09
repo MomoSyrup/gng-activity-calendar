@@ -9,7 +9,7 @@ const XLSX = require('xlsx');
 const TABLES = Object.freeze({
   EventSetting: '', EventOverview: '仅说明页活动', EventTask: '任务活动',
   EventTaskBravo: '里程碑活动', EventGacha: '抽奖活动', EventGachaBravo: '新抽奖',
-  EventRedeem: '兑换活动', EventRedeemBravo: '兑换活动',
+  EventRedeem: '兑换活动', EventRedeemBravo: '带出活动',
   EventRedeemBravoCDNConfig: '', EventPromo: '宣传活动',
   EventDeathPacification: '装备返还活动', EventNewbieAttendance: '签到活动',
   EventNewbieAttendanceReward: '',

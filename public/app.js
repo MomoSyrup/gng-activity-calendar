@@ -101,6 +101,7 @@
     '任务活动': 'type-tag-task',
     '抽奖活动': 'type-tag-gacha',
     '兑换活动': 'type-tag-redeem',
+    '带出活动': 'type-tag-extraction',
     '新抽奖': 'type-tag-bravo',
     '仅说明页活动': 'type-tag-overview',
     '网页活动': 'type-tag-web',
@@ -119,6 +120,7 @@
     '任务活动': 'task',
     '抽奖活动': 'gacha',
     '兑换活动': 'redeem',
+    '带出活动': 'extraction',
     '新抽奖': 'bravo',
     '仅说明页活动': 'overview',
     '网页活动': 'web',
@@ -138,6 +140,7 @@
     task: '任务活动',
     gacha: '抽奖活动',
     redeem: '兑换活动',
+    extraction: '带出活动',
     bravo: '新抽奖',
     overview: '仅说明页',
     web: '网页活动',
@@ -1474,7 +1477,7 @@
   function renderTypeFilterBar() {
     var baseActivities = getFilteredActivities({ includeTypeFilter: false });
     var counts = getTypeCounts(baseActivities);
-    var filters = ['all', 'arena', 'botmate', 'glory', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var filters = ['all', 'arena', 'botmate', 'glory', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'extraction', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
     var html = '';
     filters.forEach(function (key) {
       var count = counts[key] || 0;
@@ -1779,7 +1782,7 @@
     }
 
     var groups = {};
-    var order = ['arena', 'botmate', 'glory', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var order = ['arena', 'botmate', 'glory', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'extraction', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
 
     monthActivities.forEach(function (activity) {
       var key = 'unconf';
