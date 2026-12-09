@@ -93,6 +93,7 @@
   var TYPE_CSS = {
     '竞技场活动': 'type-tag-arena',
     '好友分身活动': 'type-tag-botmate',
+    '荣耀挑战活动': 'type-tag-glory',
     '里程碑活动': 'type-tag-task',
     '签到活动': 'type-tag-task',
     '宣传活动': 'type-tag-web',
@@ -110,6 +111,7 @@
   var TYPE_FILTER_KEY = {
     '竞技场活动': 'arena',
     '好友分身活动': 'botmate',
+    '荣耀挑战活动': 'glory',
     '里程碑活动': 'milestone',
     '签到活动': 'attendance',
     '宣传活动': 'promo',
@@ -127,6 +129,7 @@
   var FILTER_LABELS = {
     arena: '竞技场活动',
     botmate: '好友分身活动',
+    glory: '荣耀挑战活动',
     milestone: '里程碑活动',
     attendance: '签到活动',
     promo: '宣传活动',
@@ -1471,7 +1474,7 @@
   function renderTypeFilterBar() {
     var baseActivities = getFilteredActivities({ includeTypeFilter: false });
     var counts = getTypeCounts(baseActivities);
-    var filters = ['all', 'arena', 'botmate', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var filters = ['all', 'arena', 'botmate', 'glory', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
     var html = '';
     filters.forEach(function (key) {
       var count = counts[key] || 0;
@@ -1776,7 +1779,7 @@
     }
 
     var groups = {};
-    var order = ['arena', 'botmate', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var order = ['arena', 'botmate', 'glory', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
 
     monthActivities.forEach(function (activity) {
       var key = 'unconf';
@@ -2201,6 +2204,7 @@
     if (activity.types && activity.types.length > 0) {
       html += '<div class="activity-drawer-tags">' + renderTypeTags(activity.types) + '</div>';
     }
+    if (activity.classificationNote) html += '<p>' + escapeHtml(activity.classificationNote) + '</p>';
     html += '</section>';
 
     html += '<section class="activity-drawer-section">';

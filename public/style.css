@@ -1819,6 +1819,7 @@ button.change-chip:hover {
 .type-filter-btn[data-type="all"].active { background: linear-gradient(135deg, var(--primary-deep), var(--primary)); }
 .type-filter-btn[data-type="arena"].active { background: linear-gradient(135deg, #b45309, #d97706); }
 .type-filter-btn[data-type="botmate"].active { background: linear-gradient(135deg, #0f766e, #0891b2); }
+.type-filter-btn[data-type="glory"].active { background: linear-gradient(135deg, #7c3aed, #a855f7); }
 .type-filter-btn[data-type="task"].active { background: linear-gradient(135deg, #3b82f6, #6366f1); }
 .type-filter-btn[data-type="gacha"].active { background: linear-gradient(135deg, #d946ef, #c44569); }
 .type-filter-btn[data-type="redeem"].active { background: linear-gradient(135deg, #f59e0b, #ef4444); }
@@ -2444,6 +2445,8 @@ button.change-chip:hover {
 [data-theme="light"] .type-tag-arena { color: #92400e; background: rgba(245,158,11,0.12); }
 .type-tag-botmate { background: rgba(45,212,191,0.12); color: #5eead4; border: 1px solid rgba(45,212,191,0.3); }
 [data-theme="light"] .type-tag-botmate { color: #0f766e; background: rgba(45,212,191,0.12); }
+.type-tag-glory { background: rgba(168,85,247,0.14); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.3); }
+[data-theme="light"] .type-tag-glory { color: #7e22ce; background: rgba(168,85,247,0.12); }
 .type-tag-unconf { background: rgba(245,158,11,0.1); color: #f59e0b; border: 1px solid rgba(245,158,11,0.18); }
 
 [data-theme="light"] .type-tag-task { color: #60a5fa; background: rgba(59,130,246,0.15); border-color: rgba(59,130,246,0.25); }

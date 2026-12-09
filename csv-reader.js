@@ -194,6 +194,23 @@ function readUrlNames(files) {
   return names;
 }
 
+function classifyEvent(configs) {
+  const types = [...new Set(configs.map(record => TABLES[record.table]).filter(Boolean))];
+  const core = ['仅说明页活动', '任务活动', '兑换活动'];
+  const overview = types.includes(core[0]);
+  const task = types.includes(core[1]);
+  const redeem = types.includes(core[2]);
+  if (overview && task && redeem) {
+    return { types: ['荣耀挑战活动', ...types.filter(type => !core.includes(type))],
+      classificationNote: '荣耀挑战＝说明页＋任务＋兑换' };
+  }
+  // Product classification: a task-only activity is also labelled as redemption.
+  // EventTaskBravo remains a separate milestone module.
+  if (task !== redeem && types.every(type => core.includes(type))) return { types: ['兑换活动'] };
+  const classified = types.filter(type => type !== core[0] || types.length === 1);
+  return { types: classified.length ? classified : ['其他活动'] };
+}
+
 function createReader() {
   let activities = [];
   let summary = null;
@@ -279,7 +296,7 @@ function createReader() {
       if (!scheduled.length) continue;
       const primary = settings[0] || scheduled[0];
       const name = (group.namespace === 'Event' && names.byId.get(group.eventId)) || names.byTable.get(`${primary.table}:${group.eventId}`) || '';
-      const types = [...new Set(group.configs.map((r) => TABLES[r.table]).filter(Boolean))];
+      const classification = classifyEvent(group.configs);
       const rewards = group.configs.filter((r) => r.table === 'EventNewbieAttendanceReward').map((r) => ({
         name: `Reward ${r.fields.RewardID}`, rewardId: r.fields.RewardID, day: r.fields.Day,
       }));
@@ -288,7 +305,7 @@ function createReader() {
         excelName: name, nameMapped: !!name, nameKey: primary.fields.EventName || primary.fields.EventPromoName || '',
         source: primary.file, sourceFiles: [...new Set(group.configs.map((r) => r.file))], category: primary.table,
         startDate: primary.startDate, endDate: primary.endDate, startTime: primary.startTime, endTime: primary.endTime,
-        timeBasis: 'server-local', types: types.length ? types : ['其他活动'],
+        timeBasis: 'server-local', ...classification,
         rewards, rewardsAvailable: group.configs.some((r) => r.table === 'EventNewbieAttendance'),
         scheduleConflict: scheduled.some((r) => r.startTime !== primary.startTime || r.endTime !== primary.endTime),
         missingSetting: group.namespace === 'Event' && !settings.length,

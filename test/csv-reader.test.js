@@ -27,6 +27,44 @@ function fixture(t) {
   return { dir, nameFile };
 }
 
+test('classifies module combinations without changing their source rows or schedule', (t) => {
+  const { dir, nameFile } = fixture(t);
+  const cases = [
+    [['EventOverview', 'EventTask', 'EventRedeem'], ['荣耀挑战活动']],
+    [['EventRedeem'], ['兑换活动']],
+    [['EventRedeem', 'EventOverview'], ['兑换活动']],
+    [['EventTask'], ['兑换活动']],
+    [['EventTask', 'EventOverview'], ['兑换活动']],
+    [['EventOverview'], ['仅说明页活动']],
+    [['EventRedeemBravo', 'EventRedeemBravoCDNConfig', 'EventOverview'], ['兑换活动']],
+    [['EventOverview', 'EventTask', 'EventRedeemBravo'], ['荣耀挑战活动']],
+    [['EventTaskBravo', 'EventRedeem'], ['里程碑活动', '兑换活动']],
+    [['EventGachaBravo', 'EventOverview'], ['新抽奖']],
+    [['EventTask', 'EventRedeem'], ['任务活动', '兑换活动']],
+    [[], ['其他活动']],
+  ];
+  const row = id => [id, 'TXT_TEST', '2026-12-08 11:00:00', '2026-12-22 03:59:59'];
+  writeRegion(dir, 'CN', cases.map((_, i) => row(i + 1)));
+  for (const table of new Set(cases.flatMap(([tables]) => tables))) {
+    writeTable(dir, table, 'CN', cases.flatMap(([tables], i) => tables.includes(table) ? [row(i + 1)] : []));
+  }
+  // Same ID in another server cannot inherit the glory combination.
+  writeRegion(dir, 'SG', [row(1)]); writeTable(dir, 'EventTask', 'SG', [row(1), row(1)]);
+  const reader = createReader(); reader.load(dir, nameFile);
+  for (const [i, [tables, expected]] of cases.entries()) {
+    const event = reader.getActivities().find(a => a.region === 'CN' && a.eventId === i + 1);
+    assert.deepEqual(event.types, expected, tables.join('+'));
+    assert.equal(event.configs.length, tables.length + 1);
+    assert.equal(event.startTime, '2026-12-08 11:00:00');
+    assert.equal(event.endTime, '2026-12-22 03:59:59');
+    assert.equal(event.scheduleConflict, false);
+    assert.equal(event.classificationNote, expected.includes('荣耀挑战活动') ? '荣耀挑战＝说明页＋任务＋兑换' : undefined);
+  }
+  const sg = reader.getActivities().find(a => a.region === 'SG');
+  assert.deepEqual(sg.types, ['兑换活动']); assert.equal(sg.configs.length, 3);
+  assert.equal(reader.getActivities().find(a => a.region === 'CN' && a.eventId === 1).name, '名称来自Excel');
+});
+
 test('web activities select only Type 99, isolate URL IDs and use each regional CSV schedule', (t) => {
   const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeUrlNames(dir);
   writeUrlConfig(dir, 'CN', [[1, 'TXT_WEB', 99, 'https://example.invalid/cn', '2026-12-08 11:00:00', '2026-12-29 23:59:59'],
@@ -189,7 +227,7 @@ test('CSV partitions are independent; Excel only supplies names and cannot creat
   assert.equal(cn.name, '名称来自Excel');
   assert.equal(cn.startDate, '2026-12-01');
   assert.deepEqual(cn.types, ['其他活动']);
-  assert.deepEqual(sg.types, ['任务活动']);
+  assert.deepEqual(sg.types, ['兑换活动']);
   assert.equal(sg.startTime, '2027-01-01 04:00:00');
   assert.equal(sg.scheduleConflict, true);
   assert.equal(sg.configs[1].startTime, '2027-01-02 04:00:00');
