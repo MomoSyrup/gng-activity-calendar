@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const XLSX = require('xlsx');
 const { createReader } = require('../csv-reader');
-const { writeRegion, writeTable, writeArena } = require('../test-support/csv-fixtures');
+const { writeRegion, writeTable, writeArena, writeBotMate } = require('../test-support/csv-fixtures');
 const insights = require('../shared/activity-insights');
 const display = require('../shared/activity-display');
 
@@ -26,6 +26,57 @@ function fixture(t) {
   XLSX.writeFile(wb, nameFile);
   return { dir, nameFile };
 }
+
+test('global bot mate tables apply to all servers with isolated IDs and shared details', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeArena(dir); writeBotMate(dir);
+  const reader = createReader(); reader.load(dir, nameFile);
+  const all = reader.getActivities(); const bot = all.filter(a => a.namespace === 'BotMate');
+  assert.equal(all.length, 6); assert.equal(new Set(all.map(insights.getStableActivityKey)).size, 6);
+  assert.deepEqual(bot.map(a => a.region), ['CN', 'SG']);
+  for (const event of bot) {
+    assert.equal(event.name, '好友分身活动'); assert.equal(event.nameMapped, null); assert.equal(event.excelName, '');
+    assert.equal(event.source, 'BotMateEvent.csv'); assert.equal(event.sourceScope, 'global');
+    assert.deepEqual(event.types, ['好友分身活动']);
+    assert.equal(event.startTime, '2026-12-08 04:00:00'); assert.equal(event.endTime, '2027-01-26 04:00:00');
+    assert.equal(event.sourceFiles.length, 5); assert.equal(event.configs.length, 6);
+    assert.equal(event.rewards[0].rewardId, '50100030'); assert.equal(event.rewards[0].needEventPoints, '30');
+    assert.equal(event.configs.find(c => c.table === 'BotMateCommonConfig').fields.WeeklyMaxTimes, '50');
+    assert.equal(event.configs.find(c => c.table === 'BotMateCharacter').eventId, null);
+    assert.equal(event.configs.filter(c => c.table === 'BotMateClassPool').length, 2);
+    assert.deepEqual(insights.getAnomalyFlags(event), []);
+  }
+  assert.equal(reader.getSummary().sourceFileCount, 36);
+  assert.equal(reader.getSummary().unmappedNames, 0);
+});
+
+test('bot mate overrides apply per table and empty regional schedules suppress only their own server', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeBotMate(dir);
+  fs.writeFileSync(path.join(dir, 'BotMateEventReward_CN.csv'), 'EventID,RewardIdx,RewardPos,RewardID,NeedEventPoints,RewardFrame\nID,编号,位置,奖励,积分,边框\n1,1,10,9999,50,1\n99,1,10,8888,50,1');
+  const reader = createReader(); reader.load(dir, nameFile);
+  const bot = () => reader.getActivities().filter(a => a.namespace === 'BotMate');
+  assert.equal(bot().length, 2); assert.equal(bot()[0].rewards[0].rewardId, '9999'); assert.equal(bot()[1].rewards[0].rewardId, '50100030');
+  assert.equal(bot()[0].configs.find(c => c.table === 'BotMateEventReward').scope, 'region');
+  writeBotMate(dir, 'CN', [[1, '2026-12-20 04:00:00', '2027-01-20 04:00:00', 670, 671, 1501, 1500]]);
+  reader.load(dir, nameFile); assert.equal(bot()[0].startDate, '2026-12-20'); assert.equal(bot()[1].startDate, '2026-12-08');
+  writeBotMate(dir, 'CN', []); reader.load(dir, nameFile);
+  assert.deepEqual(bot().map(a => a.region), ['SG']);
+  fs.writeFileSync(path.join(dir, 'BotMateCharacter_SG.csv'), 'BotMateID,BotId\n说明,说明\n2001,1');
+  const before = reader.getActivities();
+  assert.throws(() => reader.load(dir, nameFile), /missing ClassId/); assert.equal(reader.getActivities(), before);
+});
+
+test('missing, duplicate or invalid bot mate exports retain the prior data', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeBotMate(dir);
+  const reader = createReader(); reader.load(dir, nameFile); const before = reader.getActivities();
+  fs.renameSync(path.join(dir, 'BotMateClassPool.csv'), path.join(dir, 'pool-backup.csv'));
+  assert.throws(() => reader.load(dir, nameFile), /Missing botmate CSV/);
+  const row = [1, '2026-12-08', '2027-01-26', 670, 671, 1501, 1500];
+  writeBotMate(dir, '', [row, row]); assert.throws(() => reader.load(dir, nameFile), /Duplicate BotMateEvent/);
+  writeBotMate(dir, '', [[1, '2026-02-30', '2027-01-26', 670, 671, 1501, 1500]]);
+  assert.throws(() => reader.load(dir, nameFile), /invalid date/);
+  fs.readdirSync(dir).filter(name => name.startsWith('BotMate')).forEach(name => fs.renameSync(path.join(dir, name), path.join(dir, 'backup-' + name)));
+  assert.throws(() => reader.load(dir, nameFile), /BotMate CSV files disappeared/); assert.equal(reader.getActivities(), before);
+});
 
 test('global arena tables create separate activities for every server and retain all five configuration tables', (t) => {
   const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeArena(dir);

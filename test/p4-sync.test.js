@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
 const XLSX = require('xlsx');
-const { writeRegion, writeArena } = require('../test-support/csv-fixtures');
+const { writeRegion, writeArena, writeBotMate } = require('../test-support/csv-fixtures');
 const { createSyncManager, installDataset, activePaths, hash } = require('../lib/p4-sync');
 const { spawn } = require('child_process');
 const { once } = require('events');
@@ -93,6 +93,25 @@ test('P4 bundles install global arena files atomically and reject partial or dow
   assert.throws(() => installDataset(data, bad.bundle, bad.sha256), /Missing arena CSV/);
   assert.deepEqual(activePaths(data), before);
 });
+test('P4 bundles retain bot mate data when an old agent or incomplete export is uploaded', (t) => {
+  const dir = fixture(t); const data = path.join(dir, 'data');
+  const oldBundle = encoded(payload(dir));
+  installDataset(data, oldBundle.bundle, oldBundle.sha256);
+  writeArena(path.join(dir, 'input')); writeBotMate(path.join(dir, 'input'));
+  const expanded = payload(dir, 2); const bundle = encoded(expanded);
+  const installed = installDataset(data, bundle.bundle, bundle.sha256);
+  assert.equal(installed.hasBotMate, true); assert.equal(installed.fileCount, 36);
+  assert.deepEqual(installed.regions.map(r => r.activities), [3, 3]);
+  const before = activePaths(data);
+  const missing = structuredClone(expanded); delete missing.files['BotMateClassPool.csv'];
+  const bad = encoded(missing);
+  assert.throws(() => installDataset(data, bad.bundle, bad.sha256), /Missing botmate CSV/);
+  fs.readdirSync(path.join(dir, 'input')).filter(n => n.startsWith('BotMate')).forEach(n => fs.renameSync(path.join(dir, 'input', n), path.join(dir, n)));
+  const downgraded = encoded(payload(dir, 3));
+  assert.throws(() => installDataset(data, downgraded.bundle, downgraded.sha256), /BotMate CSV removal/);
+  assert.deepEqual(activePaths(data), before);
+});
+
 test('P4 queue deduplicates requests, recovers expired leases, persists state and reports auth expiry/offline', (t) => {
   const dir = fixture(t); const data = path.join(dir, 'data');
   let now = 1000000;

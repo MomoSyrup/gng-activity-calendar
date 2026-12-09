@@ -17,6 +17,13 @@ const TABLES = Object.freeze({
 const SEPARATE_IDS = new Set(['EventPromo', 'EventDeathPacification']);
 const ARENA_TABLES = Object.freeze({ ArenaEvent: '竞技场活动', ArenaRewardGroup: '',
   ArenaPointBonusStrategy: '', ArenaPointCapStrategy: '', ArenaCommonConfig: '' });
+const BOT_MATE_TABLES = Object.freeze({ BotMateEvent: '好友分身活动', BotMateEventReward: '',
+  BotMateCommonConfig: '', BotMateCharacter: '', BotMateClassPool: '' });
+const FAMILIES = Object.freeze({
+  Arena: { tables: ARENA_TABLES, main: 'ArenaEvent', reward: 'ArenaRewardGroup', label: '竞技场活动' },
+  BotMate: { tables: BOT_MATE_TABLES, main: 'BotMateEvent', reward: 'BotMateEventReward', label: '好友分身活动' },
+});
+const SHARED_TABLE_IDS = { BotMateCharacter: 'BotMateID', BotMateClassPool: 'ClassID' };
 const ARENA_HEADERS = Object.freeze({
   ArenaEvent: ['EventID', 'StartTime', 'EndTime', 'TitleCDNSubtype', 'TaskType'],
   ArenaRewardGroup: ['EventID', 'RewardIdx', 'RewardPos', 'NeedEventPoints', 'RewardID', 'RewardFrame'],
@@ -25,11 +32,23 @@ const ARENA_HEADERS = Object.freeze({
   ArenaCommonConfig: ['InitialPeakPoint', 'PeakPointToRewardRate', 'PeakPointWinBonus', 'PeakPointLoseBonus',
     'PeakPointMVPBonus', 'PeakPointSVPBonus', 'PeakPointPerformance', 'PeakPoint1WinReward', 'PeakPoint2WinReward', 'PeakPoint3PlusWinReward'],
 });
+const BOT_MATE_HEADERS = Object.freeze({
+  BotMateEvent: ['EventID', 'StartTime', 'EndTime', 'CDNtype', 'SettleCDNtype', 'WeekTaskType', 'SeasonTaskType'],
+  BotMateEventReward: ['EventID', 'RewardIdx', 'RewardPos', 'RewardID', 'NeedEventPoints', 'RewardFrame'],
+  BotMateCommonConfig: ['WeeklyMaxTimes', 'WeeklyMateRewardTimes', 'DailyCarriedMaxTimes', 'MatchRewardId',
+    'MatchMateRewardId', 'PointsCasualWin', 'PointsCasualLose', 'PointsRankingWin', 'PointsRankingLose',
+    'PointsMateCasualWin', 'PointsMateCasualLose', 'PointsMateRankingWin', 'PointsMateRankingLose',
+    'PlayerBotDefaultClassGroupId', 'PlayerBotDefaultClassId', 'PlayerBotSmartLevel'],
+  BotMateCharacter: ['BotMateID', 'BotId', 'ClassId', 'ClassGroupId', 'SmartLevel', 'Name', 'Rank',
+    'ClassProficiency', 'CostumeIds', 'InitBuffIds'],
+  BotMateClassPool: ['ClassID', 'BotID'],
+});
+const REQUIRED_HEADERS = { ...ARENA_HEADERS, ...BOT_MATE_HEADERS };
 const regionLabel = (region) => region === 'CN' ? '国服（CN）' : region + ' 服';
-const namespaceFor = (table) => Object.hasOwn(ARENA_TABLES, table) ? 'Arena' : SEPARATE_IDS.has(table) ? table : 'Event';
+const namespaceFor = (table) => Object.keys(FAMILIES).find(key => Object.hasOwn(FAMILIES[key].tables, table)) || (SEPARATE_IDS.has(table) ? table : 'Event');
 function isSupportedCsv(filename) {
   const match = /^([A-Za-z]+)(?:_([A-Z]+))?\.csv$/.exec(filename);
-  return !!match && (Object.hasOwn(ARENA_TABLES, match[1]) || (!!match[2] && Object.hasOwn(TABLES, match[1])));
+  return !!match && (Object.values(FAMILIES).some(family => Object.hasOwn(family.tables, match[1])) || (!!match[2] && Object.hasOwn(TABLES, match[1])));
 }
 function resolveCsvLayout(filenames, options = {}) {
   const available = new Set(filenames);
@@ -41,24 +60,27 @@ function resolveCsvLayout(filenames, options = {}) {
   const files = regions.flatMap((region) => Object.keys(TABLES).map((table) => ({ region, table,
     name: `${table}_${region}.csv`, scope: 'region' })));
   for (const file of files) if (!available.has(file.name)) throw new Error(`ENOENT: missing required CSV ${file.name}`);
-  const arenaFiles = filenames.filter((file) => isSupportedCsv(file) && file.startsWith('Arena'));
-  if (arenaFiles.length || options.requireArena) {
-    if (!arenaFiles.some((file) => /^ArenaEvent(?:_[A-Z]+)?\.csv$/.test(file))) throw new Error('Missing ArenaEvent CSV');
-    for (const file of arenaFiles) {
+  const enabled = {};
+  for (const [namespace, family] of Object.entries(FAMILIES)) {
+    const familyFiles = filenames.filter(file => isSupportedCsv(file) && file.startsWith(namespace));
+    enabled['has' + namespace] = familyFiles.length > 0;
+    if (!familyFiles.length && !options['require' + namespace]) continue;
+    if (!familyFiles.some(file => file === family.main + '.csv' || file.startsWith(family.main + '_'))) throw new Error(`Missing ${family.main} CSV`);
+    for (const file of familyFiles) {
       const suffix = /_([A-Z]+)\.csv$/.exec(file)?.[1];
-      if (suffix && !regions.includes(suffix)) throw new Error(`Unknown arena region: ${suffix}`);
+      if (suffix && !regions.includes(suffix)) throw new Error(`Unknown ${namespace.toLowerCase()} region: ${suffix}`);
     }
     for (const region of regions) {
       const select = (table) => available.has(`${table}_${region}.csv`) ? `${table}_${region}.csv` : available.has(`${table}.csv`) ? `${table}.csv` : null;
-      if (!select('ArenaEvent')) continue;
-      for (const table of Object.keys(ARENA_TABLES)) {
+      if (!select(family.main)) continue;
+      for (const table of Object.keys(family.tables)) {
         const name = select(table);
-        if (!name) throw new Error(`Missing arena CSV ${table} for ${region}`);
+        if (!name) throw new Error(`Missing ${namespace.toLowerCase()} CSV ${table} for ${region}`);
         files.push({ region, table, name, scope: name === `${table}.csv` ? 'global' : 'region' });
       }
     }
   }
-  return { regions, files, hasArena: arenaFiles.length > 0 };
+  return { regions, files, ...enabled };
 }
 
 function decodeCsv(buffer) {
@@ -70,18 +92,18 @@ function decodeCsv(buffer) {
 function readTable(file, table) {
   const rows = parse(decodeCsv(fs.readFileSync(file)), { bom: true, skip_empty_lines: true });
   const headers = (rows[0] || []).map((value) => value.trim());
-  for (const field of ARENA_HEADERS[table] || []) {
+  for (const field of REQUIRED_HEADERS[table] || []) {
     if (!headers.includes(field)) throw new Error(`${path.basename(file)}: missing ${field} header`);
   }
-  if (table === 'ArenaCommonConfig') {
+  if (table === 'ArenaCommonConfig' || table === 'BotMateCommonConfig') {
     if (rows.length !== 3) throw new Error(`${path.basename(file)}: expected one common configuration row`);
     const fields = Object.fromEntries(headers.map((key, col) => [key, (rows[2][col] || '').trim()]));
-    for (const field of ARENA_HEADERS.ArenaCommonConfig) {
+    for (const field of REQUIRED_HEADERS[table]) {
       if (!fields[field] || !Number.isFinite(Number(fields[field]))) throw new Error(`${path.basename(file)}: invalid ${field}`);
     }
     return [{ table, file: path.basename(file), row: 3, eventId: null, fields }];
   }
-  const idField = table === 'EventPromo' ? 'EventPromoID' : 'EventID';
+  const idField = SHARED_TABLE_IDS[table] || (table === 'EventPromo' ? 'EventPromoID' : 'EventID');
   if (!headers.includes(idField)) throw new Error(`${path.basename(file)}: missing ${idField} header`);
   if (TABLES[table] || table === 'EventSetting') {
     for (const key of ['StartTime', 'EndTime']) {
@@ -95,7 +117,8 @@ function readTable(file, table) {
     if (!/^\d+$/.test(fields[idField]) || !Number.isSafeInteger(Number(fields[idField]))) {
       throw new Error(`${path.basename(file)}:${index + 2}: invalid ${idField}`);
     }
-    return [{ table, file: path.basename(file), row: index + 2, eventId: Number(fields[idField]), fields }];
+    return [{ table, file: path.basename(file), row: index + 2,
+      eventId: SHARED_TABLE_IDS[table] ? null : Number(fields[idField]), fields }];
   });
 }
 
@@ -149,7 +172,9 @@ function createReader() {
     const filenames = fs.readdirSync(configDir);
     const layout = resolveCsvLayout(filenames);
     const { regions } = layout;
-    if (summary?.hasArena && !layout.hasArena) throw new Error('Arena CSV files disappeared; previous data retained');
+    for (const namespace of Object.keys(FAMILIES)) {
+      if (summary?.['has' + namespace] && !layout['has' + namespace]) throw new Error(`${namespace} CSV files disappeared; previous data retained`);
+    }
     const files = layout.files.map((file) => ({ ...file, path: path.join(configDir, file.name) }));
     // A partial export must not silently erase a server's data or inherit the base table.
     const nextSignature = JSON.stringify(files.map((file) => {
@@ -171,8 +196,9 @@ function createReader() {
       if (!tableCache.has(file.path)) tableCache.set(file.path, readTable(file.path, file.table));
       const records = tableCache.get(file.path);
       fileSummary.push({ region: file.region, table: file.table, file: path.basename(file.path), scope: file.scope, rows: records.length });
-      if (file.table === 'ArenaCommonConfig') {
-        commonByRegion.set(file.region, records.map((record) => ({ ...record, scope: file.scope })));
+      if (file.table.endsWith('CommonConfig') || SHARED_TABLE_IDS[file.table]) {
+        const sharedKey = `${file.region}:${namespaceFor(file.table)}`;
+        commonByRegion.set(sharedKey, [...(commonByRegion.get(sharedKey) || []), ...records.map(record => ({ ...record, scope: file.scope }))]);
         continue;
       }
       for (const record of records) {
@@ -186,18 +212,19 @@ function createReader() {
     }
     const next = [];
     for (const group of groups.values()) {
-      if (group.namespace === 'Arena') {
-        const main = group.configs.filter((record) => record.table === 'ArenaEvent');
-        if (main.length > 1) throw new Error(`Duplicate ArenaEvent ID: ${group.region}/${group.eventId}`);
+      const family = FAMILIES[group.namespace];
+      if (family) {
+        const main = group.configs.filter((record) => record.table === family.main);
+        if (main.length > 1) throw new Error(`Duplicate ${family.main} ID: ${group.region}/${group.eventId}`);
         if (!main.length) continue;
         const primary = main[0];
-        group.configs.push(...(commonByRegion.get(group.region) || []));
-        next.push({ ...group, regionLabel: regionLabel(group.region), name: '竞技场活动', nameSource: 'activity-type',
+        group.configs.push(...(commonByRegion.get(`${group.region}:${group.namespace}`) || []));
+        next.push({ ...group, regionLabel: regionLabel(group.region), name: family.label, nameSource: 'activity-type',
           excelName: '', nameMapped: null, nameKey: '', source: primary.file,
-          sourceFiles: [...new Set(group.configs.map((record) => record.file))], category: 'ArenaEvent',
+          sourceFiles: [...new Set(group.configs.map((record) => record.file))], category: family.main,
           sourceScope: primary.scope, startDate: primary.startDate, endDate: primary.endDate,
-          startTime: primary.startTime, endTime: primary.endTime, timeBasis: 'server-local', types: ['竞技场活动'],
-          rewards: group.configs.filter((record) => record.table === 'ArenaRewardGroup').map((record) => ({
+          startTime: primary.startTime, endTime: primary.endTime, timeBasis: 'server-local', types: [family.label],
+          rewards: group.configs.filter((record) => record.table === family.reward).map((record) => ({
             name: `Reward ${record.fields.RewardID}`, rewardId: record.fields.RewardID,
             rewardIndex: record.fields.RewardIdx, needEventPoints: record.fields.NeedEventPoints,
           })), rewardsAvailable: true, scheduleConflict: false, missingSetting: false });
@@ -228,7 +255,7 @@ function createReader() {
     next.sort((a, b) => a.region.localeCompare(b.region) || (a.startDate || '9').localeCompare(b.startDate || '9') || a.eventId - b.eventId);
     activities = next;
     summary = { regions: regions.map((code) => ({ code, label: regionLabel(code), activities: next.filter((a) => a.region === code).length })),
-      files: fileSummary, sourceFileCount: tableCache.size, hasArena: layout.hasArena,
+      files: fileSummary, sourceFileCount: tableCache.size, hasArena: layout.hasArena, hasBotMate: layout.hasBotMate,
       nameWarning, unmappedNames: next.filter((a) => a.nameMapped === false).length,
       scheduleConflicts: next.filter((a) => a.scheduleConflict).length };
     signature = nextSignature;
@@ -236,4 +263,4 @@ function createReader() {
   return { load, getActivities: () => activities, getSummary: () => summary };
 }
 
-module.exports = { TABLES, ARENA_TABLES, isSupportedCsv, resolveCsvLayout, regionLabel, createReader, readNames, readTable };
+module.exports = { TABLES, ARENA_TABLES, BOT_MATE_TABLES, isSupportedCsv, resolveCsvLayout, regionLabel, createReader, readNames, readTable };

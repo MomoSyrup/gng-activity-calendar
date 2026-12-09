@@ -63,7 +63,7 @@ async function collect(config, previousRevision) {
     .map((file) => ({ name: file.depotFile.split('/').pop(), depot: file.depotFile, rev: Number(file.rev) }))
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   if (!manifest.some((item) => item.name === 'Event.xlsx')) throw new Error('invalid_data');
-  resolveCsvLayout(manifest.filter((item) => item.name !== 'Event.xlsx').map((item) => item.name), { requireArena: true });
+  resolveCsvLayout(manifest.filter((item) => item.name !== 'Event.xlsx').map((item) => item.name), { requireArena: true, requireBotMate: true });
   const revision = hash(JSON.stringify(manifest));
   if (revision === previousRevision) return { revision, change };
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'gng-p4-agent-'));

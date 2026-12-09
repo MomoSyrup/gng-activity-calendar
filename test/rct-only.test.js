@@ -11,7 +11,7 @@ const { once } = require('events');
 const { randomBytes } = require('crypto');
 const XLSX = require('xlsx');
 const appAuth = require('../lib/app-auth');
-const { writeRegion, writeArena } = require('../test-support/csv-fixtures');
+const { writeRegion, writeArena, writeBotMate } = require('../test-support/csv-fixtures');
 
 test('RCT-only server preserves RCT data and rejects retired environments', { timeout: 30000 }, async (t) => {
   const root = path.resolve(__dirname, '..');
@@ -245,7 +245,7 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     const { hash } = require('../lib/p4-sync');
     const zlib = require('zlib');
     const csv = path.join(fixture, 'p4-input'); writeRegion(csv, 'CN'); writeRegion(csv, 'SG');
-    writeArena(csv);
+    writeArena(csv); writeBotMate(csv);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[], [], [], ['EventID', 'EventName', ''], ['活动ID', '活动名', '活动备注'], [1, 'P4_NAME', 'P4 同步活动']]), 'EventSetting');
     const excel = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
@@ -261,18 +261,19 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     const claim = await (await agentRequest('claim')).json();
     assert.equal((await agentRequest('finish', { id: claim.job.id, bundle: bundle.toString('base64'), sha256: hash(bundle) })).status, 200);
     let calendar = await (await request('/api/calendar')).json();
-    assert.equal(calendar.activities.length, 4);
+    assert.equal(calendar.activities.length, 6);
     assert.equal(calendar.activities.filter(a => a.namespace === 'Arena').length, 2);
+    assert.equal(calendar.activities.filter(a => a.namespace === 'BotMate').length, 2);
     assert.equal(calendar.activities[0].name, 'P4 同步活动');
     assert.equal(calendar.environment.nameMappingManagedByP4, true);
     assert.equal((await (await request('/healthz')).json()).usingSnapshot, false);
     await request('/api/p4-sync', { method: 'POST' });
     const badClaim = await (await agentRequest('claim')).json();
     assert.equal((await agentRequest('finish', { id: badClaim.job.id, bundle: 'eA==', sha256: 'bad' })).status, 400);
-    assert.equal((await (await request('/api/calendar')).json()).activities.length, 4);
+    assert.equal((await (await request('/api/calendar')).json()).activities.length, 6);
     const exited = once(child, 'exit'); child.kill(); await exited; await launch();
     calendar = await (await request('/api/calendar')).json();
-    assert.equal(calendar.activities.length, 4);
+    assert.equal(calendar.activities.length, 6);
     assert.equal(calendar.activities[0].name, 'P4 同步活动');
     assert.equal((await (await request('/api/p4-sync')).json()).active.change, 123);
   });

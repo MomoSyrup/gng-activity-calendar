@@ -25,4 +25,18 @@ function writeArena(dir, region = '', rows = [[1, '2026-12-11 20:00:00', '2026-1
       [value.headers, value.headers.map(() => '说明'), ...value.rows].map(r => r.join(',')).join('\n'));
   }
 }
-module.exports = { writeRegion, writeTable, writeArena };
+function writeBotMate(dir, region = '', rows = [[1, '2026-12-08 04:00:00', '2027-01-26 04:00:00', 670, 671, 1501, 1500]]) {
+  fs.mkdirSync(dir, { recursive: true });
+  const tables = {
+    BotMateEvent: { headers: ['EventID', 'StartTime', 'EndTime', 'CDNtype', 'SettleCDNtype', 'WeekTaskType', 'SeasonTaskType'], rows },
+    BotMateEventReward: { headers: ['EventID', 'RewardIdx', 'RewardPos', 'RewardID', 'NeedEventPoints', 'RewardFrame'], rows: rows.map(r => [r[0], 1, 6, 50100030, 30, 0]) },
+    BotMateCommonConfig: { headers: ['WeeklyMaxTimes', 'WeeklyMateRewardTimes', 'DailyCarriedMaxTimes', 'MatchRewardId', 'MatchMateRewardId', 'PointsCasualWin', 'PointsCasualLose', 'PointsRankingWin', 'PointsRankingLose', 'PointsMateCasualWin', 'PointsMateCasualLose', 'PointsMateRankingWin', 'PointsMateRankingLose', 'PlayerBotDefaultClassGroupId', 'PlayerBotDefaultClassId', 'PlayerBotSmartLevel'], rows: [[50, 30, 3, 50100000, 50100001, 10, 3, 20, 6, 3, 1, 6, 2, 1, 1001, 5]] },
+    BotMateCharacter: { headers: ['BotMateID', 'BotId', 'ClassId', 'ClassGroupId', 'SmartLevel', 'Name', 'Rank', 'ClassProficiency', 'CostumeIds', 'InitBuffIds'], rows: [[2001, 1, 1002, 1, 5, 'TXT_XHJ_BOTMATE_NAME_1', 1, 1, '', '']] },
+    BotMateClassPool: { headers: ['ClassID', 'BotID'], rows: [[1001, 2], [1002, 1]] },
+  };
+  for (const [table, value] of Object.entries(tables)) {
+    fs.writeFileSync(path.join(dir, table + (region ? '_' + region : '') + '.csv'),
+      [value.headers, value.headers.map(() => '说明'), ...value.rows].map(r => r.join(',')).join('\n'));
+  }
+}
+module.exports = { writeRegion, writeTable, writeArena, writeBotMate };

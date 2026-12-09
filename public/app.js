@@ -92,6 +92,7 @@
 
   var TYPE_CSS = {
     '竞技场活动': 'type-tag-arena',
+    '好友分身活动': 'type-tag-botmate',
     '里程碑活动': 'type-tag-task',
     '签到活动': 'type-tag-task',
     '宣传活动': 'type-tag-web',
@@ -108,6 +109,7 @@
 
   var TYPE_FILTER_KEY = {
     '竞技场活动': 'arena',
+    '好友分身活动': 'botmate',
     '里程碑活动': 'milestone',
     '签到活动': 'attendance',
     '宣传活动': 'promo',
@@ -124,6 +126,7 @@
 
   var FILTER_LABELS = {
     arena: '竞技场活动',
+    botmate: '好友分身活动',
     milestone: '里程碑活动',
     attendance: '签到活动',
     promo: '宣传活动',
@@ -1468,7 +1471,7 @@
   function renderTypeFilterBar() {
     var baseActivities = getFilteredActivities({ includeTypeFilter: false });
     var counts = getTypeCounts(baseActivities);
-    var filters = ['all', 'arena', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var filters = ['all', 'arena', 'botmate', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
     var html = '';
     filters.forEach(function (key) {
       var count = counts[key] || 0;
@@ -1773,7 +1776,7 @@
     }
 
     var groups = {};
-    var order = ['arena', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var order = ['arena', 'botmate', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
 
     monthActivities.forEach(function (activity) {
       var key = 'unconf';
@@ -2208,8 +2211,9 @@
     if (activity.region) html += '<div class="activity-drawer-line"><strong>服务器</strong><span>' + escapeHtml(activity.regionLabel || activity.region) + '</span></div>';
     if (activity.nameMapped === false) html += '<p>名称映射未匹配，暂以配置 ID 展示。</p>';
     if (activity.namespace === 'Arena') html += '<p>竞技场独立活动 ID；名称按活动类型显示，排期来自 ArenaEvent CSV。' + (activity.sourceScope === 'global' ? '当前服务器使用通用配置。' : '当前服务器使用分区配置。') + '</p>';
+    if (activity.namespace === 'BotMate') html += '<p>好友分身独立活动 ID；名称按活动类型显示，排期来自 BotMateEvent CSV。' + (activity.sourceScope === 'global' ? '当前服务器使用通用配置。' : '当前服务器使用分区配置。') + '</p>';
     if (activity.configs) {
-      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。' + (activity.namespace === 'Arena' ? '竞技场主排期来自 ArenaEvent；积分策略时间单独保留。' : '日历主排期采用 EventSetting；缺少总表时采用首个活动子表。') + '</p>';
+      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。' + (activity.namespace === 'Arena' ? '竞技场主排期来自 ArenaEvent；积分策略时间单独保留。' : activity.namespace === 'BotMate' ? '好友分身主排期来自 BotMateEvent；奖励按活动 ID 关联，角色、职业池和通用配置适用于本期活动。' : '日历主排期采用 EventSetting；缺少总表时采用首个活动子表。') + '</p>';
       activity.configs.forEach(function (config) {
         html += '<details><summary>' + escapeHtml(config.file) + ' · 第 ' + config.row + ' 行 · ' + escapeHtml((config.startTime || '无开始时间') + ' ~ ' + (config.endTime || '无结束时间')) + '</summary>';
         html += '<pre class="csv-config-fields">' + escapeHtml(JSON.stringify(config.fields, null, 2)) + '</pre></details>';
