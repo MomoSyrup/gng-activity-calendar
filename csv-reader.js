@@ -204,9 +204,8 @@ function classifyEvent(configs) {
     return { types: ['荣耀挑战活动', ...types.filter(type => !core.includes(type))],
       classificationNote: '荣耀挑战＝说明页＋任务＋兑换' };
   }
-  // Product classification: a task-only activity is also labelled as redemption.
-  // EventTaskBravo remains a separate milestone module.
-  if (task !== redeem && types.every(type => core.includes(type))) return { types: ['兑换活动'] };
+  // Overview complements the primary module; EventTaskBravo remains a milestone.
+  if (task !== redeem && types.every(type => core.includes(type))) return { types: [task ? '任务活动' : '兑换活动'] };
   const classified = types.filter(type => type !== core[0] || types.length === 1);
   return { types: classified.length ? classified : ['其他活动'] };
 }

@@ -33,8 +33,8 @@ test('classifies module combinations without changing their source rows or sched
     [['EventOverview', 'EventTask', 'EventRedeem'], ['荣耀挑战活动']],
     [['EventRedeem'], ['兑换活动']],
     [['EventRedeem', 'EventOverview'], ['兑换活动']],
-    [['EventTask'], ['兑换活动']],
-    [['EventTask', 'EventOverview'], ['兑换活动']],
+    [['EventTask'], ['任务活动']],
+    [['EventTask', 'EventOverview'], ['任务活动']],
     [['EventOverview'], ['仅说明页活动']],
     [['EventRedeemBravo', 'EventRedeemBravoCDNConfig', 'EventOverview'], ['兑换活动']],
     [['EventOverview', 'EventTask', 'EventRedeemBravo'], ['荣耀挑战活动']],
@@ -61,7 +61,7 @@ test('classifies module combinations without changing their source rows or sched
     assert.equal(event.classificationNote, expected.includes('荣耀挑战活动') ? '荣耀挑战＝说明页＋任务＋兑换' : undefined);
   }
   const sg = reader.getActivities().find(a => a.region === 'SG');
-  assert.deepEqual(sg.types, ['兑换活动']); assert.equal(sg.configs.length, 3);
+  assert.deepEqual(sg.types, ['任务活动']); assert.equal(sg.configs.length, 3);
   assert.equal(reader.getActivities().find(a => a.region === 'CN' && a.eventId === 1).name, '名称来自Excel');
 });
 
@@ -227,7 +227,7 @@ test('CSV partitions are independent; Excel only supplies names and cannot creat
   assert.equal(cn.name, '名称来自Excel');
   assert.equal(cn.startDate, '2026-12-01');
   assert.deepEqual(cn.types, ['其他活动']);
-  assert.deepEqual(sg.types, ['兑换活动']);
+  assert.deepEqual(sg.types, ['任务活动']);
   assert.equal(sg.startTime, '2027-01-01 04:00:00');
   assert.equal(sg.scheduleConflict, true);
   assert.equal(sg.configs[1].startTime, '2027-01-02 04:00:00');
