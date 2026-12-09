@@ -91,6 +91,7 @@
   };
 
   var TYPE_CSS = {
+    '竞技场活动': 'type-tag-arena',
     '里程碑活动': 'type-tag-task',
     '签到活动': 'type-tag-task',
     '宣传活动': 'type-tag-web',
@@ -106,6 +107,7 @@
   };
 
   var TYPE_FILTER_KEY = {
+    '竞技场活动': 'arena',
     '里程碑活动': 'milestone',
     '签到活动': 'attendance',
     '宣传活动': 'promo',
@@ -121,6 +123,7 @@
   };
 
   var FILTER_LABELS = {
+    arena: '竞技场活动',
     milestone: '里程碑活动',
     attendance: '签到活动',
     promo: '宣传活动',
@@ -767,7 +770,7 @@
     if (!environmentReadDebugSummaryEl || !environmentReadDebugEl) return;
     var summary = info && info.lastReadSummary;
     environmentReadDebugSummaryEl.textContent = summary
-      ? '已读取 ' + String(summary.activityCount || 0) + ' 个服务器活动，' + String((summary.files || []).length) + ' 份 CSV；未匹配名称 ' + String(summary.unmappedNames || 0) + ' 个'
+      ? '已读取 ' + String(summary.activityCount || 0) + ' 个服务器活动，' + String(summary.sourceFileCount || (summary.files || []).length) + ' 份 CSV；未匹配名称 ' + String(summary.unmappedNames || 0) + ' 个'
       : '尚未成功读取 RCT CSV，请检查目录及分区文件完整性。';
     var html = '<div class="environment-read-debug-card"><h4>RCT CSV + CNSBT 名称映射</h4>';
     html += '<p>文件：' + escapeHtml(info && info.eventExcelPath || '未配置') + '</p>';
@@ -1465,7 +1468,7 @@
   function renderTypeFilterBar() {
     var baseActivities = getFilteredActivities({ includeTypeFilter: false });
     var counts = getTypeCounts(baseActivities);
-    var filters = ['all', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var filters = ['all', 'arena', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
     var html = '';
     filters.forEach(function (key) {
       var count = counts[key] || 0;
@@ -1770,7 +1773,7 @@
     }
 
     var groups = {};
-    var order = ['task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
+    var order = ['arena', 'task', 'milestone', 'attendance', 'gacha', 'redeem', 'bravo', 'overview', 'promo', 'compensation', 'web', 'other', 'unconf'];
 
     monthActivities.forEach(function (activity) {
       var key = 'unconf';
@@ -2204,8 +2207,9 @@
     if (activity.excelName) html += '<div class="activity-drawer-line"><strong>Excel 名称</strong><span>' + escapeHtml(activity.excelName) + '</span></div>';
     if (activity.region) html += '<div class="activity-drawer-line"><strong>服务器</strong><span>' + escapeHtml(activity.regionLabel || activity.region) + '</span></div>';
     if (activity.nameMapped === false) html += '<p>名称映射未匹配，暂以配置 ID 展示。</p>';
+    if (activity.namespace === 'Arena') html += '<p>竞技场独立活动 ID；名称按活动类型显示，排期来自 ArenaEvent CSV。' + (activity.sourceScope === 'global' ? '当前服务器使用通用配置。' : '当前服务器使用分区配置。') + '</p>';
     if (activity.configs) {
-      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。日历主排期采用 EventSetting；缺少总表时采用首个活动子表。</p>';
+      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。' + (activity.namespace === 'Arena' ? '竞技场主排期来自 ArenaEvent；积分策略时间单独保留。' : '日历主排期采用 EventSetting；缺少总表时采用首个活动子表。') + '</p>';
       activity.configs.forEach(function (config) {
         html += '<details><summary>' + escapeHtml(config.file) + ' · 第 ' + config.row + ' 行 · ' + escapeHtml((config.startTime || '无开始时间') + ' ~ ' + (config.endTime || '无结束时间')) + '</summary>';
         html += '<pre class="csv-config-fields">' + escapeHtml(JSON.stringify(config.fields, null, 2)) + '</pre></details>';

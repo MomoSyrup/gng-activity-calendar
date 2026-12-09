@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const dotenv = require('dotenv');
-const { TABLES, createReader } = require('../csv-reader');
+const { isSupportedCsv, resolveCsvLayout, createReader } = require('../csv-reader');
 
 function installCsvBundle(appDir, bundlePath, expectedHash) {
   appDir = path.resolve(appDir);
@@ -26,9 +26,10 @@ function installCsvBundle(appDir, bundlePath, expectedHash) {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('CSV install target must be inside the application data directory');
   const regionCodes = payload.regions.map((region) => region.code);
   if (new Set(regionCodes).size !== regionCodes.length || regionCodes.some((code) => !/^[A-Z]+$/.test(code))) throw new Error('Invalid region manifest');
-  const expectedFiles = new Set(regionCodes.flatMap((code) => Object.keys(TABLES).map((table) => `${table}_${code}.csv`)));
   const filenames = Object.keys(payload.files);
-  if (filenames.length !== expectedFiles.size || filenames.some((name) => !expectedFiles.has(name))) throw new Error('CSV bundle contains missing or unexpected filenames');
+  if (filenames.some((name) => !isSupportedCsv(name))) throw new Error('CSV bundle contains missing or unexpected filenames');
+  const layout = resolveCsvLayout(filenames);
+  if (layout.regions.length !== regionCodes.length || layout.regions.some((region) => !regionCodes.includes(region))) throw new Error('Region manifest does not match CSV files');
   const parent = path.dirname(target);
   fs.mkdirSync(parent, { recursive: true });
   const staging = fs.mkdtempSync(path.join(parent, 'rct-stage-'));

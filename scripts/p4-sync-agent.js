@@ -7,7 +7,7 @@ const zlib = require('zlib');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { Client } = require('ssh2');
-const { TABLES, createReader } = require('../csv-reader');
+const { isSupportedCsv, resolveCsvLayout, createReader } = require('../csv-reader');
 const { hash } = require('../lib/p4-sync');
 const exec = promisify(execFile);
 const CONFIG = path.resolve(process.env.P4_AGENT_CONFIG || path.join(__dirname, '..', 'data', 'p4-agent', 'config.json'));
@@ -57,13 +57,13 @@ async function collect(config, previousRevision) {
   const change = Math.max(...[...changes.matchAll(/Change (\d+)/g)].map((match) => Number(match[1])));
   if (!Number.isSafeInteger(change)) throw new Error('p4_unavailable');
   const listing = await p4(config, ['-ztag', '-Mj', 'files', csvDepot + '*@' + change, excelDepot + '@' + change]);
-  const tablePattern = new RegExp('^(' + Object.keys(TABLES).join('|') + ')_[A-Z]+\\.csv$');
   const manifest = listing.trim().split(/\r?\n/).map((line) => JSON.parse(line))
     .filter((file) => file.depotFile && !['delete', 'move/delete', 'purge'].includes(file.action))
-    .filter((file) => file.depotFile === excelDepot || tablePattern.test(file.depotFile.slice(csvDepot.length)))
+    .filter((file) => file.depotFile === excelDepot || isSupportedCsv(file.depotFile.slice(csvDepot.length)))
     .map((file) => ({ name: file.depotFile.split('/').pop(), depot: file.depotFile, rev: Number(file.rev) }))
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   if (!manifest.some((item) => item.name === 'Event.xlsx')) throw new Error('invalid_data');
+  resolveCsvLayout(manifest.filter((item) => item.name !== 'Event.xlsx').map((item) => item.name), { requireArena: true });
   const revision = hash(JSON.stringify(manifest));
   if (revision === previousRevision) return { revision, change };
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'gng-p4-agent-'));

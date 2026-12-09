@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const XLSX = require('xlsx');
 const { createReader } = require('../csv-reader');
-const { writeRegion, writeTable } = require('../test-support/csv-fixtures');
+const { writeRegion, writeTable, writeArena } = require('../test-support/csv-fixtures');
 const insights = require('../shared/activity-insights');
 const display = require('../shared/activity-display');
 
@@ -26,6 +26,62 @@ function fixture(t) {
   XLSX.writeFile(wb, nameFile);
   return { dir, nameFile };
 }
+
+test('global arena tables create separate activities for every server and retain all five configuration tables', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeArena(dir);
+  const reader = createReader(); reader.load(dir, nameFile);
+  assert.equal(reader.getActivities().length, 4);
+  const arena = reader.getActivities().filter(a => a.namespace === 'Arena');
+  assert.deepEqual(arena.map(a => a.region), ['CN', 'SG']);
+  assert.equal(new Set(reader.getActivities().map(insights.getStableActivityKey)).size, 4);
+  for (const event of arena) {
+    assert.equal(event.name, '竞技场活动'); assert.equal(event.excelName, '');
+    assert.equal(event.source, 'ArenaEvent.csv'); assert.equal(event.sourceScope, 'global');
+    assert.equal(event.startTime, '2026-12-11 20:00:00'); assert.deepEqual(event.types, ['竞技场活动']);
+    assert.equal(event.configs.length, 5); assert.equal(event.rewards[0].needEventPoints, '400');
+    assert.equal(event.configs.find(c => c.table === 'ArenaPointCapStrategy').fields.DailyPointCap, '1500');
+    assert.equal(event.configs.find(c => c.table === 'ArenaCommonConfig').fields.InitialPeakPoint, '800');
+    assert.deepEqual(insights.getAnomalyFlags(event), []);
+  }
+  assert.equal(reader.getSummary().sourceFileCount, 31);
+  assert.equal(reader.getSummary().unmappedNames, 0);
+});
+
+test('arena regional tables override global tables, including empty tables; malformed overrides cannot fall back', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeArena(dir);
+  writeArena(dir, 'CN', [[1, '2027-01-01 20:00:00', '2027-01-03 23:59:59', 616, '']]);
+  const reader = createReader(); reader.load(dir, nameFile);
+  assert.equal(reader.getActivities().find(a => a.namespace === 'Arena' && a.region === 'CN').startDate, '2027-01-01');
+  assert.equal(reader.getActivities().find(a => a.namespace === 'Arena' && a.region === 'SG').startDate, '2026-12-11');
+  writeArena(dir, 'CN', []); reader.load(dir, nameFile);
+  assert.deepEqual(reader.getActivities().filter(a => a.namespace === 'Arena').map(a => a.region), ['SG']);
+  const before = reader.getActivities();
+  fs.writeFileSync(path.join(dir, 'ArenaEvent_CN.csv'), 'bad,header\n1,2');
+  assert.throws(() => reader.load(dir, nameFile), /missing EventID/);
+  assert.equal(reader.getActivities(), before);
+});
+
+test('arena strategy windows do not create extra events or override the main schedule', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeArena(dir);
+  fs.writeFileSync(path.join(dir, 'ArenaPointBonusStrategy_CN.csv'), 'EventID,StartTime,EndTime,BonusStrategyParam\nID,开始,结束,加成\n1,2026-12-12 20:00:00,2026-12-12 23:59:59,2\n99,2026-12-12 20:00:00,2026-12-12 23:59:59,3');
+  const reader = createReader(); reader.load(dir, nameFile);
+  const arena = reader.getActivities().filter(a => a.namespace === 'Arena');
+  assert.equal(arena.length, 1); assert.equal(arena[0].startDate, '2026-12-11');
+  assert.equal(arena[0].scheduleConflict, false);
+  assert.equal(arena[0].configs.find(c => c.table === 'ArenaPointBonusStrategy').fields.BonusStrategyParam, '2');
+  assert.equal(arena[0].configs.find(c => c.table === 'ArenaPointBonusStrategy').scope, 'region');
+});
+
+test('incomplete or duplicate arena exports preserve the previous good dataset', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeArena(dir);
+  const reader = createReader(); reader.load(dir, nameFile); const before = reader.getActivities();
+  fs.renameSync(path.join(dir, 'ArenaRewardGroup.csv'), path.join(dir, 'rewards-backup.csv'));
+  assert.throws(() => reader.load(dir, nameFile), /Missing arena CSV/); assert.equal(reader.getActivities(), before);
+  writeArena(dir, '', [[1, '2026-12-11', '2026-12-13', 616, ''], [1, '2026-12-11', '2026-12-13', 616, '']]);
+  assert.throws(() => reader.load(dir, nameFile), /Duplicate ArenaEvent/);
+  fs.readdirSync(dir).filter(name => name.startsWith('Arena')).forEach(name => fs.renameSync(path.join(dir, name), path.join(dir, 'backup-' + name)));
+  assert.throws(() => reader.load(dir, nameFile), /Arena CSV files disappeared/); assert.equal(reader.getActivities(), before);
+});
 
 test('CSV partitions are independent; Excel only supplies names and cannot create or schedule activities', (t) => {
   const { dir, nameFile } = fixture(t);

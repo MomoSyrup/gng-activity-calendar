@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
 const XLSX = require('xlsx');
-const { writeRegion } = require('../test-support/csv-fixtures');
+const { writeRegion, writeArena } = require('../test-support/csv-fixtures');
 const { createSyncManager, installDataset, activePaths, hash } = require('../lib/p4-sync');
 const { spawn } = require('child_process');
 const { once } = require('events');
@@ -75,6 +75,23 @@ test('P4 dataset changes CSV and names together and preserves the active snapsho
   assert.ok(fs.existsSync(before.excelPath));
   for (let rev = 3; rev <= 5; rev++) install(payload(dir, rev));
   assert.equal(fs.readdirSync(path.join(data, 'p4-sync', 'versions')).length, 3);
+});
+test('P4 bundles install global arena files atomically and reject partial or downgraded arena snapshots', (t) => {
+  const dir = fixture(t); const data = path.join(dir, 'data');
+  const old = payload(dir); const oldBundle = encoded(old);
+  installDataset(data, oldBundle.bundle, oldBundle.sha256);
+  writeArena(path.join(dir, 'input'));
+  const expanded = payload(dir, 2); const expandedBundle = encoded(expanded);
+  const installed = installDataset(data, expandedBundle.bundle, expandedBundle.sha256);
+  assert.equal(installed.hasArena, true); assert.equal(installed.fileCount, 31);
+  assert.deepEqual(installed.regions.map(r => r.activities), [2, 2]);
+  const before = activePaths(data);
+  assert.throws(() => installDataset(data, oldBundle.bundle, oldBundle.sha256), /Arena CSV removal/);
+  const missing = structuredClone(expanded);
+  delete missing.files['ArenaPointCapStrategy.csv'];
+  const bad = encoded(missing);
+  assert.throws(() => installDataset(data, bad.bundle, bad.sha256), /Missing arena CSV/);
+  assert.deepEqual(activePaths(data), before);
 });
 test('P4 queue deduplicates requests, recovers expired leases, persists state and reports auth expiry/offline', (t) => {
   const dir = fixture(t); const data = path.join(dir, 'data');

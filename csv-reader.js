@@ -15,8 +15,51 @@ const TABLES = Object.freeze({
   EventNewbieAttendanceReward: '',
 });
 const SEPARATE_IDS = new Set(['EventPromo', 'EventDeathPacification']);
+const ARENA_TABLES = Object.freeze({ ArenaEvent: '竞技场活动', ArenaRewardGroup: '',
+  ArenaPointBonusStrategy: '', ArenaPointCapStrategy: '', ArenaCommonConfig: '' });
+const ARENA_HEADERS = Object.freeze({
+  ArenaEvent: ['EventID', 'StartTime', 'EndTime', 'TitleCDNSubtype', 'TaskType'],
+  ArenaRewardGroup: ['EventID', 'RewardIdx', 'RewardPos', 'NeedEventPoints', 'RewardID', 'RewardFrame'],
+  ArenaPointBonusStrategy: ['EventID', 'StartTime', 'EndTime', 'BonusStrategyParam'],
+  ArenaPointCapStrategy: ['EventID', 'StartTime', 'EndTime', 'DailyPointCap'],
+  ArenaCommonConfig: ['InitialPeakPoint', 'PeakPointToRewardRate', 'PeakPointWinBonus', 'PeakPointLoseBonus',
+    'PeakPointMVPBonus', 'PeakPointSVPBonus', 'PeakPointPerformance', 'PeakPoint1WinReward', 'PeakPoint2WinReward', 'PeakPoint3PlusWinReward'],
+});
 const regionLabel = (region) => region === 'CN' ? '国服（CN）' : region + ' 服';
-const namespaceFor = (table) => SEPARATE_IDS.has(table) ? table : 'Event';
+const namespaceFor = (table) => Object.hasOwn(ARENA_TABLES, table) ? 'Arena' : SEPARATE_IDS.has(table) ? table : 'Event';
+function isSupportedCsv(filename) {
+  const match = /^([A-Za-z]+)(?:_([A-Z]+))?\.csv$/.exec(filename);
+  return !!match && (Object.hasOwn(ARENA_TABLES, match[1]) || (!!match[2] && Object.hasOwn(TABLES, match[1])));
+}
+function resolveCsvLayout(filenames, options = {}) {
+  const available = new Set(filenames);
+  const regions = [...new Set(filenames.flatMap((file) => {
+    const match = /^([A-Za-z]+)_([A-Z]+)\.csv$/.exec(file);
+    return match && Object.hasOwn(TABLES, match[1]) ? [match[2]] : [];
+  }))].sort((a, b) => a === 'CN' ? -1 : b === 'CN' ? 1 : a.localeCompare(b));
+  if (!regions.length) throw new Error('No EventSetting_<REGION>.csv files found');
+  const files = regions.flatMap((region) => Object.keys(TABLES).map((table) => ({ region, table,
+    name: `${table}_${region}.csv`, scope: 'region' })));
+  for (const file of files) if (!available.has(file.name)) throw new Error(`ENOENT: missing required CSV ${file.name}`);
+  const arenaFiles = filenames.filter((file) => isSupportedCsv(file) && file.startsWith('Arena'));
+  if (arenaFiles.length || options.requireArena) {
+    if (!arenaFiles.some((file) => /^ArenaEvent(?:_[A-Z]+)?\.csv$/.test(file))) throw new Error('Missing ArenaEvent CSV');
+    for (const file of arenaFiles) {
+      const suffix = /_([A-Z]+)\.csv$/.exec(file)?.[1];
+      if (suffix && !regions.includes(suffix)) throw new Error(`Unknown arena region: ${suffix}`);
+    }
+    for (const region of regions) {
+      const select = (table) => available.has(`${table}_${region}.csv`) ? `${table}_${region}.csv` : available.has(`${table}.csv`) ? `${table}.csv` : null;
+      if (!select('ArenaEvent')) continue;
+      for (const table of Object.keys(ARENA_TABLES)) {
+        const name = select(table);
+        if (!name) throw new Error(`Missing arena CSV ${table} for ${region}`);
+        files.push({ region, table, name, scope: name === `${table}.csv` ? 'global' : 'region' });
+      }
+    }
+  }
+  return { regions, files, hasArena: arenaFiles.length > 0 };
+}
 
 function decodeCsv(buffer) {
   if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer);
@@ -27,6 +70,17 @@ function decodeCsv(buffer) {
 function readTable(file, table) {
   const rows = parse(decodeCsv(fs.readFileSync(file)), { bom: true, skip_empty_lines: true });
   const headers = (rows[0] || []).map((value) => value.trim());
+  for (const field of ARENA_HEADERS[table] || []) {
+    if (!headers.includes(field)) throw new Error(`${path.basename(file)}: missing ${field} header`);
+  }
+  if (table === 'ArenaCommonConfig') {
+    if (rows.length !== 3) throw new Error(`${path.basename(file)}: expected one common configuration row`);
+    const fields = Object.fromEntries(headers.map((key, col) => [key, (rows[2][col] || '').trim()]));
+    for (const field of ARENA_HEADERS.ArenaCommonConfig) {
+      if (!fields[field] || !Number.isFinite(Number(fields[field]))) throw new Error(`${path.basename(file)}: invalid ${field}`);
+    }
+    return [{ table, file: path.basename(file), row: 3, eventId: null, fields }];
+  }
   const idField = table === 'EventPromo' ? 'EventPromoID' : 'EventID';
   if (!headers.includes(idField)) throw new Error(`${path.basename(file)}: missing ${idField} header`);
   if (TABLES[table] || table === 'EventSetting') {
@@ -93,14 +147,10 @@ function createReader() {
 
   function load(configDir, nameExcelPath) {
     const filenames = fs.readdirSync(configDir);
-    const regions = [...new Set(filenames.flatMap((file) => {
-      const match = /^([A-Za-z]+)_([A-Z]+)\.csv$/.exec(file);
-      return match && Object.hasOwn(TABLES, match[1]) ? [match[2]] : [];
-    }))].sort((a, b) => a === 'CN' ? -1 : b === 'CN' ? 1 : a.localeCompare(b));
-    if (!regions.length) throw new Error('No EventSetting_<REGION>.csv files found in ' + configDir);
-    const files = regions.flatMap((region) => Object.keys(TABLES).map((table) => ({
-      region, table, path: path.join(configDir, `${table}_${region}.csv`),
-    })));
+    const layout = resolveCsvLayout(filenames);
+    const { regions } = layout;
+    if (summary?.hasArena && !layout.hasArena) throw new Error('Arena CSV files disappeared; previous data retained');
+    const files = layout.files.map((file) => ({ ...file, path: path.join(configDir, file.name) }));
     // A partial export must not silently erase a server's data or inherit the base table.
     const nextSignature = JSON.stringify(files.map((file) => {
       const stat = fs.statSync(file.path);
@@ -115,20 +165,44 @@ function createReader() {
     catch (error) { nameWarning = error.message; }
     const groups = new Map();
     const fileSummary = [];
+    const commonByRegion = new Map();
+    const tableCache = new Map();
     for (const file of files) {
-      const records = readTable(file.path, file.table);
-      fileSummary.push({ region: file.region, table: file.table, file: path.basename(file.path), rows: records.length });
+      if (!tableCache.has(file.path)) tableCache.set(file.path, readTable(file.path, file.table));
+      const records = tableCache.get(file.path);
+      fileSummary.push({ region: file.region, table: file.table, file: path.basename(file.path), scope: file.scope, rows: records.length });
+      if (file.table === 'ArenaCommonConfig') {
+        commonByRegion.set(file.region, records.map((record) => ({ ...record, scope: file.scope })));
+        continue;
+      }
       for (const record of records) {
         const key = `${file.region}:${namespaceFor(file.table)}:${record.eventId}`;
         if (!groups.has(key)) groups.set(key, { region: file.region, namespace: namespaceFor(file.table), eventId: record.eventId, configs: [] });
         const start = dateParts(record.fields.StartTime, `${record.file}:${record.row}`);
         const end = dateParts(record.fields.EndTime, `${record.file}:${record.row}`);
         if (start.time && end.time && end.time < start.time) throw new Error(`${record.file}:${record.row}: end before start`);
-        groups.get(key).configs.push({ ...record, startDate: start.date, endDate: end.date, startTime: start.time, endTime: end.time });
+        groups.get(key).configs.push({ ...record, scope: file.scope, startDate: start.date, endDate: end.date, startTime: start.time, endTime: end.time });
       }
     }
     const next = [];
     for (const group of groups.values()) {
+      if (group.namespace === 'Arena') {
+        const main = group.configs.filter((record) => record.table === 'ArenaEvent');
+        if (main.length > 1) throw new Error(`Duplicate ArenaEvent ID: ${group.region}/${group.eventId}`);
+        if (!main.length) continue;
+        const primary = main[0];
+        group.configs.push(...(commonByRegion.get(group.region) || []));
+        next.push({ ...group, regionLabel: regionLabel(group.region), name: '竞技场活动', nameSource: 'activity-type',
+          excelName: '', nameMapped: null, nameKey: '', source: primary.file,
+          sourceFiles: [...new Set(group.configs.map((record) => record.file))], category: 'ArenaEvent',
+          sourceScope: primary.scope, startDate: primary.startDate, endDate: primary.endDate,
+          startTime: primary.startTime, endTime: primary.endTime, timeBasis: 'server-local', types: ['竞技场活动'],
+          rewards: group.configs.filter((record) => record.table === 'ArenaRewardGroup').map((record) => ({
+            name: `Reward ${record.fields.RewardID}`, rewardId: record.fields.RewardID,
+            rewardIndex: record.fields.RewardIdx, needEventPoints: record.fields.NeedEventPoints,
+          })), rewardsAvailable: true, scheduleConflict: false, missingSetting: false });
+        continue;
+      }
       const settings = group.configs.filter((r) => r.table === 'EventSetting');
       if (settings.length > 1) throw new Error(`Duplicate EventSetting ID: ${group.region}/${group.eventId}`);
       const scheduled = group.configs.filter((r) => TABLES[r.table] || r.table === 'EventSetting');
@@ -154,11 +228,12 @@ function createReader() {
     next.sort((a, b) => a.region.localeCompare(b.region) || (a.startDate || '9').localeCompare(b.startDate || '9') || a.eventId - b.eventId);
     activities = next;
     summary = { regions: regions.map((code) => ({ code, label: regionLabel(code), activities: next.filter((a) => a.region === code).length })),
-      files: fileSummary, nameWarning, unmappedNames: next.filter((a) => !a.nameMapped).length,
+      files: fileSummary, sourceFileCount: tableCache.size, hasArena: layout.hasArena,
+      nameWarning, unmappedNames: next.filter((a) => a.nameMapped === false).length,
       scheduleConflicts: next.filter((a) => a.scheduleConflict).length };
     signature = nextSignature;
   }
   return { load, getActivities: () => activities, getSummary: () => summary };
 }
 
-module.exports = { TABLES, regionLabel, createReader, readNames, readTable };
+module.exports = { TABLES, ARENA_TABLES, isSupportedCsv, resolveCsvLayout, regionLabel, createReader, readNames, readTable };
