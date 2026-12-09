@@ -1,135 +1,33 @@
 name: Deploy Production
-
 on:
-  push:
-    branches:
-      - master
   workflow_dispatch:
-
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-
 permissions:
   contents: read
-
-concurrency:
-  group: production-deploy
-  cancel-in-progress: true
-
 jobs:
-  deploy:
-    name: Deploy To Server
+  diagnose:
+    name: Diagnose Google certificate connectivity (read only)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 4
     env:
       SERVER_HOST: ${{ secrets.SERVER_HOST }}
       SERVER_USER: ${{ secrets.SERVER_USER }}
-      SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
       SERVER_PORT: ${{ secrets.SERVER_PORT }}
       SERVER_APP_DIR: ${{ secrets.SERVER_APP_DIR }}
+      SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v6
-
-      - name: Set Up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Validate Repository
-        shell: bash
-        run: npm run check
-
-      - name: Validate Secrets
+      - uses: actions/checkout@v6
+      - name: Check server connectivity
         shell: bash
         run: |
           set -Eeuo pipefail
-
-          [[ -n "${SERVER_HOST}" ]] || { echo "Missing secret: SERVER_HOST"; exit 1; }
-          [[ -n "${SERVER_USER}" ]] || { echo "Missing secret: SERVER_USER"; exit 1; }
-          [[ -n "${SERVER_SSH_KEY}" ]] || { echo "Missing secret: SERVER_SSH_KEY"; exit 1; }
-
           : "${SERVER_PORT:=22}"
           : "${SERVER_APP_DIR:=/opt/gng-activity-calendar}"
-
-          {
-            echo "SERVER_PORT=${SERVER_PORT}"
-            echo "SERVER_APP_DIR=${SERVER_APP_DIR}"
-          } >> "$GITHUB_ENV"
-
-      - name: Configure SSH
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          printf '%s\n' "${SERVER_SSH_KEY}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -p "${SERVER_PORT}" -H "${SERVER_HOST}" >> ~/.ssh/known_hosts
-
-      - name: Build Release Bundle
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          BUNDLE_PATH="${RUNNER_TEMP}/gng-activity-calendar-release.tgz"
-          tar \
-            --exclude='.git' \
-            --exclude='node_modules' \
-            --exclude='data' \
-            --exclude='.env' \
-            --exclude='.cursor' \
-            --exclude='ngrok' \
-            --exclude='deploy.js' \
-            --exclude='upload.js' \
-            -czf "${BUNDLE_PATH}" .
-
-          echo "BUNDLE_PATH=${BUNDLE_PATH}" >> "$GITHUB_ENV"
-
-      - name: Upload Release Bundle
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          scp -i ~/.ssh/id_ed25519 -P "${SERVER_PORT}" \
-            "${BUNDLE_PATH}" \
-            "${SERVER_USER}@${SERVER_HOST}:/tmp/gng-activity-calendar-release.tgz"
-
-      - name: Upload optional encrypted RCT CSV bundle
-        env:
-          CSV_PART_1: ${{ secrets.RCT_CSV_UPLOAD_PART_1 }}
-          CSV_PART_2: ${{ secrets.RCT_CSV_UPLOAD_PART_2 }}
-          CSV_SHA256: ${{ secrets.RCT_CSV_UPLOAD_SHA256 }}
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          if [[ -z "$CSV_PART_1$CSV_PART_2$CSV_SHA256" ]]; then exit 0; fi
-          [[ -n "$CSV_PART_1" && -n "$CSV_PART_2" && "$CSV_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          LOCAL_CSV="$RUNNER_TEMP/rct-config.json.gz"
-          printf '%s%s' "$CSV_PART_1" "$CSV_PART_2" | base64 --decode > "$LOCAL_CSV"
-          printf '%s  %s\n' "$CSV_SHA256" "$LOCAL_CSV" | sha256sum --check
-          REMOTE_CSV="/tmp/rct-config-${GITHUB_RUN_ID}.json.gz"
-          scp -i ~/.ssh/id_ed25519 -P "$SERVER_PORT" "$LOCAL_CSV" "${SERVER_USER}@${SERVER_HOST}:${REMOTE_CSV}"
-          echo "CSV_BUNDLE_REMOTE=$REMOTE_CSV" >> "$GITHUB_ENV"
-
-      - name: Run Remote Deploy Script
-        env:
-          CSV_BUNDLE_SHA256: ${{ secrets.RCT_CSV_UPLOAD_SHA256 }}
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          ssh -i ~/.ssh/id_ed25519 -p "${SERVER_PORT}" \
-            "${SERVER_USER}@${SERVER_HOST}" \
-            "APP_DIR='${SERVER_APP_DIR}' CSV_BUNDLE='${CSV_BUNDLE_REMOTE:-}' CSV_BUNDLE_SHA256='${CSV_BUNDLE_SHA256}' RELEASE_REV='${GITHUB_SHA}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
-            < ops/deploy.sh
-
-      - name: Clean Up SSH Key
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy-key
+          chmod 600 ~/.ssh/deploy-key
+          ssh-keyscan -p "$SERVER_PORT" -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy-key -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" "APP_DIR='$SERVER_APP_DIR' bash -s" < ops/diagnose-google-login.sh
+      - name: Clean up deployment key
         if: always()
-        shell: bash
-        run: rm -f ~/.ssh/id_ed25519 "$RUNNER_TEMP/rct-config.json.gz"
+        run: rm -f ~/.ssh/deploy-key
