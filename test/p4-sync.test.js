@@ -6,7 +6,8 @@ const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
 const XLSX = require('xlsx');
-const { writeRegion, writeArena, writeBotMate } = require('../test-support/csv-fixtures');
+const { writeRegion, writeArena, writeBotMate, writeUrlConfig, writeUrlNames } = require('../test-support/csv-fixtures');
+const { URL_NAME_DEPOTS } = require('../csv-reader');
 const { createSyncManager, installDataset, activePaths, hash } = require('../lib/p4-sync');
 const { spawn } = require('child_process');
 const { once } = require('events');
@@ -27,12 +28,13 @@ function payload(dir, rev = 1) {
     [], [], [], ['EventID', 'EventName', ''], ['活动ID', '活动名', '活动备注'], [1, 'TXT_TEST', '同步测试活动'],
   ]), 'EventSetting');
   const excel = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-  const files = Object.fromEntries(fs.readdirSync(csv).map((name) => [name, fs.readFileSync(path.join(csv, name)).toString('base64')]));
-  const manifest = [...Object.keys(files), 'Event.xlsx'].sort().map((name) => ({ name,
-    depot: name === 'Event.xlsx' ? '//KD/Branches/CNSBT/Excel/Event.xlsx' : '//KD/Branches/RCT/Config/' + name, rev }));
+  const files = Object.fromEntries(fs.readdirSync(csv).filter(name => name.endsWith('.csv')).map((name) => [name, fs.readFileSync(path.join(csv, name)).toString('base64')]));
+  const nameExcels = Object.fromEntries(Object.keys(URL_NAME_DEPOTS).filter(name => fs.existsSync(path.join(csv, name))).map(name => [name, fs.readFileSync(path.join(csv, name)).toString('base64')]));
+  const manifest = [...Object.keys(files), ...Object.keys(nameExcels), 'Event.xlsx'].sort().map((name) => ({ name,
+    depot: name === 'Event.xlsx' ? '//KD/Branches/CNSBT/Excel/Event.xlsx' : URL_NAME_DEPOTS[name] || '//KD/Branches/RCT/Config/' + name, rev }));
   const revision = hash(JSON.stringify(manifest));
-  manifest.forEach((item) => { item.sha256 = hash(item.name === 'Event.xlsx' ? excel : Buffer.from(files[item.name], 'base64')); });
-  return { version: 2, change: rev, revision, manifest, files, excel: excel.toString('base64') };
+  manifest.forEach((item) => { item.sha256 = hash(item.name === 'Event.xlsx' ? excel : Buffer.from(nameExcels[item.name] || files[item.name], 'base64')); });
+  return { version: 2, change: rev, revision, manifest, files, nameExcels, excel: excel.toString('base64') };
 }
 function encoded(value) {
   const bytes = zlib.gzipSync(JSON.stringify(value));
@@ -110,6 +112,27 @@ test('P4 bundles retain bot mate data when an old agent or incomplete export is 
   const downgraded = encoded(payload(dir, 3));
   assert.throws(() => installDataset(data, downgraded.bundle, downgraded.sha256), /BotMate CSV removal/);
   assert.deepEqual(activePaths(data), before);
+});
+
+test('P4 URL datasets atomically include regional CSV and verified name workbooks, rejecting incomplete or downgraded bundles', (t) => {
+  const dir = fixture(t); const data = path.join(dir, 'data'); const oldBundle = encoded(payload(dir));
+  installDataset(data, oldBundle.bundle, oldBundle.sha256);
+  const csv = path.join(dir, 'input'); writeUrlConfig(csv, 'CN'); writeUrlConfig(csv, 'SG'); writeUrlNames(csv);
+  const value = payload(dir, 2); const bundle = encoded(value);
+  const active = installDataset(data, bundle.bundle, bundle.sha256);
+  assert.equal(active.hasURLConfig, true); assert.equal(active.fileCount, 28);
+  assert.deepEqual(active.regions.map(r => r.activities), [2, 2]);
+  const before = activePaths(data);
+  assert.ok(fs.existsSync(path.join(before.csvDir, 'URLConfig.CNSBT.xlsx')));
+  const badName = structuredClone(value); badName.nameExcels['URLConfig.RCT.xlsx'] = Buffer.from('bad').toString('base64');
+  const badSource = structuredClone(value); badSource.manifest.find(i => i.name === 'URLConfig.CNSBT.xlsx').depot = '//KD/Branches/DEV/Excel/URLConfig.xlsx';
+  const missing = structuredClone(value); delete missing.nameExcels['URLConfig.RCT.xlsx'];
+  const badPath = structuredClone(value); badPath.nameExcels['../bad.xlsx'] = 'eA==';
+  for (const bad of [badName, badSource, missing, badPath]) {
+    const candidate = encoded(bad); assert.throws(() => installDataset(data, candidate.bundle, candidate.sha256));
+    assert.deepEqual(activePaths(data), before);
+  }
+  assert.throws(() => installDataset(data, oldBundle.bundle, oldBundle.sha256), /URLConfig CSV removal/);
 });
 
 test('P4 queue deduplicates requests, recovers expired leases, persists state and reports auth expiry/offline', (t) => {

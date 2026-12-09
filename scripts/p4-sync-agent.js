@@ -7,7 +7,7 @@ const zlib = require('zlib');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { Client } = require('ssh2');
-const { isSupportedCsv, resolveCsvLayout, createReader } = require('../csv-reader');
+const { isSupportedCsv, resolveCsvLayout, createReader, URL_NAME_DEPOTS } = require('../csv-reader');
 const { hash } = require('../lib/p4-sync');
 const exec = promisify(execFile);
 const CONFIG = path.resolve(process.env.P4_AGENT_CONFIG || path.join(__dirname, '..', 'data', 'p4-agent', 'config.json'));
@@ -53,24 +53,26 @@ async function collect(config, previousRevision) {
   await p4(config, ['login', '-s']);
   const csvDepot = '//KD/Branches/RCT/Config/';
   const excelDepot = '//KD/Branches/CNSBT/Excel/Event.xlsx';
-  const changes = await p4(config, ['changes', '-m', '1', '-s', 'submitted', csvDepot + '...', excelDepot]);
+  const nameDepots = { 'Event.xlsx': excelDepot, ...URL_NAME_DEPOTS };
+  const nameForDepot = Object.fromEntries(Object.entries(nameDepots).map(([name, depot]) => [depot, name]));
+  const changes = await p4(config, ['changes', '-m', '1', '-s', 'submitted', csvDepot + '...', ...Object.values(nameDepots)]);
   const change = Math.max(...[...changes.matchAll(/Change (\d+)/g)].map((match) => Number(match[1])));
   if (!Number.isSafeInteger(change)) throw new Error('p4_unavailable');
-  const listing = await p4(config, ['-ztag', '-Mj', 'files', csvDepot + '*@' + change, excelDepot + '@' + change]);
+  const listing = await p4(config, ['-ztag', '-Mj', 'files', csvDepot + '*@' + change, ...Object.values(nameDepots).map(depot => depot + '@' + change)]);
   const manifest = listing.trim().split(/\r?\n/).map((line) => JSON.parse(line))
     .filter((file) => file.depotFile && !['delete', 'move/delete', 'purge'].includes(file.action))
-    .filter((file) => file.depotFile === excelDepot || isSupportedCsv(file.depotFile.slice(csvDepot.length)))
-    .map((file) => ({ name: file.depotFile.split('/').pop(), depot: file.depotFile, rev: Number(file.rev) }))
+    .filter((file) => nameForDepot[file.depotFile] || isSupportedCsv(file.depotFile.slice(csvDepot.length)))
+    .map((file) => ({ name: nameForDepot[file.depotFile] || file.depotFile.split('/').pop(), depot: file.depotFile, rev: Number(file.rev) }))
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  if (!manifest.some((item) => item.name === 'Event.xlsx')) throw new Error('invalid_data');
-  resolveCsvLayout(manifest.filter((item) => item.name !== 'Event.xlsx').map((item) => item.name), { requireArena: true, requireBotMate: true });
+  if (Object.keys(nameDepots).some(name => !manifest.some(item => item.name === name))) throw new Error('invalid_data');
+  resolveCsvLayout(manifest.filter(item => isSupportedCsv(item.name)).map((item) => item.name), { requireArena: true, requireBotMate: true, requireURLConfig: true });
   const revision = hash(JSON.stringify(manifest));
   if (revision === previousRevision) return { revision, change };
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'gng-p4-agent-'));
   const started = Date.now();
   try {
     fs.mkdirSync(path.join(staging, 'config'));
-    const files = {}; let excel;
+    const files = {}; const nameExcels = {}; let excel;
     for (const file of manifest) {
       if (Date.now() - started > 7 * 60000) throw new Error('p4_unavailable');
       const dest = path.join(staging, file.name === 'Event.xlsx' ? '' : 'config', file.name);
@@ -79,13 +81,14 @@ async function collect(config, previousRevision) {
       const bytes = fs.readFileSync(dest);
       file.sha256 = hash(bytes);
       if (file.name === 'Event.xlsx') excel = bytes.toString('base64');
+      else if (Object.hasOwn(URL_NAME_DEPOTS, file.name)) nameExcels[file.name] = bytes.toString('base64');
       else files[file.name] = bytes.toString('base64');
     }
     try {
       const reader = createReader(); reader.load(path.join(staging, 'config'), path.join(staging, 'Event.xlsx'));
       if (reader.getSummary().nameWarning || !reader.getActivities().length) throw new Error('invalid_data');
     } catch { throw new Error('invalid_data'); }
-    const bundle = zlib.gzipSync(JSON.stringify({ version: 2, change, revision, manifest, files, excel }));
+    const bundle = zlib.gzipSync(JSON.stringify({ version: 2, change, revision, manifest, files, excel, nameExcels }));
     return { revision, change, bundle: bundle.toString('base64'), sha256: hash(bundle) };
   } finally {
     if (path.dirname(staging) !== os.tmpdir() || !path.basename(staging).startsWith('gng-p4-agent-')) throw new Error('Invalid staging path');

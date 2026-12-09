@@ -39,4 +39,17 @@ function writeBotMate(dir, region = '', rows = [[1, '2026-12-08 04:00:00', '2027
       [value.headers, value.headers.map(() => '说明'), ...value.rows].map(r => r.join(',')).join('\n'));
   }
 }
-module.exports = { writeRegion, writeTable, writeArena, writeBotMate };
+function writeUrlConfig(dir, region, rows = [[1, 'TXT_WEB', 99, 'https://example.invalid/event', '2026-12-08 11:00:00', '2026-12-29 23:59:59']]) {
+  fs.mkdirSync(dir, { recursive: true });
+  const headers = ['ID', 'ActivityName', 'Type', 'URL', 'StartTime', 'EndTime'];
+  fs.writeFileSync(path.join(dir, `URLConfig_${region}.csv`), [headers, headers.map(() => '说明'), ...rows].map(r => r.join(',')).join('\n'));
+}
+function writeUrlNames(dir, primary = [[1, 'TXT_WEB', '网页活动名称']], fallback = [[1, 'TXT_WEB', '旧名称'], [2, 'TXT_OLD', '旧网页活动']]) {
+  const XLSX = require('xlsx');
+  for (const [name, rows] of [['URLConfig.CNSBT.xlsx', primary], ['URLConfig.RCT.xlsx', fallback]]) {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[], [], [], ['ID', 'ActivityName', ''], ['id', '活动名', '策划备注'], ...rows]), 'URLConfig');
+    XLSX.writeFile(wb, path.join(dir, name));
+  }
+}
+module.exports = { writeRegion, writeTable, writeArena, writeBotMate, writeUrlConfig, writeUrlNames };

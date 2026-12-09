@@ -12,6 +12,8 @@
 
 Windows 代理使用本机 P4 登录，通过专用 SSH 密钥连接线上；服务器将该密钥限制为同步桥接命令，禁用终端、端口转发及普通命令。主机指纹固定在本地配置中。P4 密码和票据不会上传；配置文件、密钥和业务数据均放在被 Git 忽略的 `data/` 下。
 
+网页活动读取 RCT 的 `URLConfig_<分区>.csv`，只接入 `Type=99` 的记录，使用独立的 URLConfig ID 空间；问卷、banner、社群等其他类型不进入活动日历。沿用游戏 miscservice 的分区读取方式，不回退到 `URLConfig.csv` 或 `.base.csv`。全部分区文件必须齐全，空分区文件表示该区没有网页活动。名称优先按 ID 读取 CNSBT `URLConfig.xlsx` 的策划备注，缺失时读取 RCT `URLConfig.xlsx`；Excel 不生成活动、不覆盖 CSV 排期。两个名称工作簿与 CSV 一起固定版本、校验哈希并原子同步，分别保存为 `URLConfig.CNSBT.xlsx`、`URLConfig.RCT.xlsx`。详情保留链接、语言、渠道、等级和完整 CSV 字段；渠道限制只展示原配置，不额外代替区服筛选。
+
 线上先校验文件清单、哈希、分区完整性、CSV 和名称 Excel，再原子切换整套数据指针。失败保留原数据，任务超过 10 分钟会释放锁。保留最近 3 套成功数据。已启用 P4 数据集时，名称 Excel 也由 P4 管理，网页上传会提示改为提交 CNSBT Excel 后同步。
 
 ## 运行要求

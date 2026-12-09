@@ -1871,7 +1871,7 @@
 
     html += '<div class="activity-meta-row">';
     html += '<span class="meta-pill status-' + getStatusKey(activity, todayKey()) + '">' + escapeHtml(STATUS_LABELS[getStatusKey(activity, todayKey())]) + '</span>';
-    if (activity.eventId) html += '<span class="meta-pill">Event ' + escapeHtml(String(activity.eventId)) + '</span>';
+    if (activity.eventId) html += '<span class="meta-pill">' + (activity.namespace === 'URLConfig' ? 'URL ID ' : 'Event ') + escapeHtml(String(activity.eventId)) + '</span>';
     if (activity.types) html += renderTypeTags(activity.types);
     html += '</div>';
 
@@ -2184,7 +2184,7 @@
     html += '<div class="activity-drawer-meta">';
     html += '<span class="meta-pill status-' + getStatusKey(activity, todayKey()) + '">' + escapeHtml(STATUS_LABELS[getStatusKey(activity, todayKey())]) + '</span>';
     html += '<span class="meta-pill">' + escapeHtml(activity.source || '未知来源') + '</span>';
-    if (activity.eventId) html += '<span class="meta-pill">Event ' + escapeHtml(String(activity.eventId)) + '</span>';
+    if (activity.eventId) html += '<span class="meta-pill">' + (activity.namespace === 'URLConfig' ? 'URL ID ' : 'Event ') + escapeHtml(String(activity.eventId)) + '</span>';
     if (changed) html += '<span class="change-mini-badge">刚更新</span>';
     html += '</div>';
     html += '</div>';
@@ -2212,8 +2212,9 @@
     if (activity.nameMapped === false) html += '<p>名称映射未匹配，暂以配置 ID 展示。</p>';
     if (activity.namespace === 'Arena') html += '<p>竞技场独立活动 ID；名称按活动类型显示，排期来自 ArenaEvent CSV。' + (activity.sourceScope === 'global' ? '当前服务器使用通用配置。' : '当前服务器使用分区配置。') + '</p>';
     if (activity.namespace === 'BotMate') html += '<p>好友分身独立活动 ID；名称按活动类型显示，排期来自 BotMateEvent CSV。' + (activity.sourceScope === 'global' ? '当前服务器使用通用配置。' : '当前服务器使用分区配置。') + '</p>';
+    if (activity.namespace === 'URLConfig') html += '<p>仅显示 URL 类型 99 的网页活动，排期来自当前服务器的 URLConfig 分区 CSV。</p><div class="activity-drawer-line"><strong>链接地址</strong><span>' + escapeHtml(activity.url || '') + '</span></div>';
     if (activity.configs) {
-      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。' + (activity.namespace === 'Arena' ? '竞技场主排期来自 ArenaEvent；积分策略时间单独保留。' : activity.namespace === 'BotMate' ? '好友分身主排期来自 BotMateEvent；奖励按活动 ID 关联，角色、职业池和通用配置适用于本期活动。' : '日历主排期采用 EventSetting；缺少总表时采用首个活动子表。') + '</p>';
+      html += '<h4>CSV 配置与独立排期</h4><p>时间保留配置中的服务器当地时间。' + (activity.namespace === 'Arena' ? '竞技场主排期来自 ArenaEvent；积分策略时间单独保留。' : activity.namespace === 'BotMate' ? '好友分身主排期来自 BotMateEvent；奖励按活动 ID 关联，角色、职业池和通用配置适用于本期活动。' : activity.namespace === 'URLConfig' ? '网页活动主排期来自 URLConfig；Excel 仅用于补充名称。' : '日历主排期采用 EventSetting；缺少总表时采用首个活动子表。') + '</p>';
       activity.configs.forEach(function (config) {
         html += '<details><summary>' + escapeHtml(config.file) + ' · 第 ' + config.row + ' 行 · ' + escapeHtml((config.startTime || '无开始时间') + ' ~ ' + (config.endTime || '无结束时间')) + '</summary>';
         html += '<pre class="csv-config-fields">' + escapeHtml(JSON.stringify(config.fields, null, 2)) + '</pre></details>';

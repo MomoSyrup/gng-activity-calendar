@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const XLSX = require('xlsx');
 const { createReader } = require('../csv-reader');
-const { writeRegion, writeTable, writeArena, writeBotMate } = require('../test-support/csv-fixtures');
+const { writeRegion, writeTable, writeArena, writeBotMate, writeUrlConfig, writeUrlNames } = require('../test-support/csv-fixtures');
 const insights = require('../shared/activity-insights');
 const display = require('../shared/activity-display');
 
@@ -26,6 +26,48 @@ function fixture(t) {
   XLSX.writeFile(wb, nameFile);
   return { dir, nameFile };
 }
+
+test('web activities select only Type 99, isolate URL IDs and use each regional CSV schedule', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeUrlNames(dir);
+  writeUrlConfig(dir, 'CN', [[1, 'TXT_WEB', 99, 'https://example.invalid/cn', '2026-12-08 11:00:00', '2026-12-29 23:59:59'],
+    [99, '问卷', 9, 'https://example.invalid/survey', 'not-a-date', 'not-a-date'],
+    [3, 'banner', 10, 'https://example.invalid/banner', '', ''], [4, '社群', 1, 'https://example.invalid/community', '', '']]);
+  writeUrlConfig(dir, 'SG', [[1, 'TXT_WEB', 99, 'https://example.invalid/sg', '2026-12-09 04:00:00', '2027-01-01 04:00:00'],
+    [2, 'TXT_OLD', 99, 'https://example.invalid/old', '', '']]);
+  fs.copyFileSync(path.join(dir, 'URLConfig_CN.csv'), path.join(dir, 'URLConfig.csv'));
+  const reader = createReader(); reader.load(dir, nameFile);
+  const all = reader.getActivities(); const web = all.filter(a => a.namespace === 'URLConfig');
+  assert.equal(all.length, 5); assert.equal(new Set(all.map(insights.getStableActivityKey)).size, 5);
+  assert.equal(web.length, 3); assert.deepEqual(web.map(a => a.urlType), [99, 99, 99]);
+  assert.equal(web[0].name, '网页活动名称'); assert.equal(web[0].nameSource, 'URLConfig.CNSBT.xlsx');
+  assert.equal(web[1].startTime, '2026-12-09 04:00:00'); assert.equal(web[1].url, 'https://example.invalid/sg');
+  assert.equal(web[2].name, '旧网页活动'); assert.equal(web[2].nameSource, 'URLConfig.RCT.xlsx');
+  assert.equal(web[0].source, 'URLConfig_CN.csv'); assert.deepEqual(web[0].types, ['网页活动']);
+  assert.equal(web[0].rewardsAvailable, false); assert.deepEqual(insights.getAnomalyFlags(web[0]), []);
+  assert.equal(reader.getSummary().sourceFileCount, 28);
+  writeUrlNames(dir, [[1, 'TXT_WEB', '更新名称'], [999, 'TXT_ONLY_EXCEL', '仅Excel活动']]); reader.load(dir, nameFile);
+  assert.equal(reader.getActivities().filter(a => a.namespace === 'URLConfig').length, 3);
+  assert.equal(reader.getActivities().find(a => a.namespace === 'URLConfig').name, '更新名称');
+});
+
+test('empty URL partitions clear only that region; missing, invalid and duplicate URL rows retain prior data', (t) => {
+  const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeUrlNames(dir);
+  writeUrlConfig(dir, 'CN'); writeUrlConfig(dir, 'SG');
+  const reader = createReader(); reader.load(dir, nameFile);
+  writeUrlConfig(dir, 'CN', []); reader.load(dir, nameFile);
+  assert.deepEqual(reader.getActivities().filter(a => a.namespace === 'URLConfig').map(a => a.region), ['SG']);
+  const before = reader.getActivities();
+  fs.renameSync(path.join(dir, 'URLConfig_CN.csv'), path.join(dir, 'URLConfig.csv'));
+  assert.throws(() => reader.load(dir, nameFile), /Missing URLConfig_CN/);
+  writeUrlConfig(dir, 'CN', [[1, '活动', 99, '', '2026-02-30', '2026-12-31']]);
+  assert.throws(() => reader.load(dir, nameFile), /invalid date/);
+  const row = [1, '活动', 99, '', '2026-12-01', '2026-12-31']; writeUrlConfig(dir, 'CN', [row, row]);
+  assert.throws(() => reader.load(dir, nameFile), /Duplicate URLConfig/);
+  writeUrlConfig(dir, 'CN', [[1, '活动', 'oops', '', '', '']]);
+  assert.throws(() => reader.load(dir, nameFile), /invalid Type/);
+  fs.readdirSync(dir).filter(name => /^URLConfig_[A-Z]+\.csv$/.test(name)).forEach(name => fs.renameSync(path.join(dir, name), path.join(dir, 'backup-' + name)));
+  assert.throws(() => reader.load(dir, nameFile), /URLConfig CSV files disappeared/); assert.equal(reader.getActivities(), before);
+});
 
 test('global bot mate tables apply to all servers with isolated IDs and shared details', (t) => {
   const { dir, nameFile } = fixture(t); writeRegion(dir, 'CN'); writeRegion(dir, 'SG'); writeArena(dir); writeBotMate(dir);

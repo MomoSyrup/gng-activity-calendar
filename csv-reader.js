@@ -19,9 +19,14 @@ const ARENA_TABLES = Object.freeze({ ArenaEvent: '竞技场活动', ArenaRewardG
   ArenaPointBonusStrategy: '', ArenaPointCapStrategy: '', ArenaCommonConfig: '' });
 const BOT_MATE_TABLES = Object.freeze({ BotMateEvent: '好友分身活动', BotMateEventReward: '',
   BotMateCommonConfig: '', BotMateCharacter: '', BotMateClassPool: '' });
+const URL_NAME_DEPOTS = Object.freeze({
+  'URLConfig.CNSBT.xlsx': '//KD/Branches/CNSBT/Excel/URLConfig.xlsx',
+  'URLConfig.RCT.xlsx': '//KD/Branches/RCT/Excel/URLConfig.xlsx',
+});
 const FAMILIES = Object.freeze({
   Arena: { tables: ARENA_TABLES, main: 'ArenaEvent', reward: 'ArenaRewardGroup', label: '竞技场活动' },
   BotMate: { tables: BOT_MATE_TABLES, main: 'BotMateEvent', reward: 'BotMateEventReward', label: '好友分身活动' },
+  URLConfig: { tables: { URLConfig: '网页活动' }, main: 'URLConfig', label: '网页活动', strictRegional: true },
 });
 const SHARED_TABLE_IDS = { BotMateCharacter: 'BotMateID', BotMateClassPool: 'ClassID' };
 const ARENA_HEADERS = Object.freeze({
@@ -43,12 +48,13 @@ const BOT_MATE_HEADERS = Object.freeze({
     'ClassProficiency', 'CostumeIds', 'InitBuffIds'],
   BotMateClassPool: ['ClassID', 'BotID'],
 });
-const REQUIRED_HEADERS = { ...ARENA_HEADERS, ...BOT_MATE_HEADERS };
+const REQUIRED_HEADERS = { ...ARENA_HEADERS, ...BOT_MATE_HEADERS,
+  URLConfig: ['ID', 'ActivityName', 'Type', 'URL', 'StartTime', 'EndTime'] };
 const regionLabel = (region) => region === 'CN' ? '国服（CN）' : region + ' 服';
 const namespaceFor = (table) => Object.keys(FAMILIES).find(key => Object.hasOwn(FAMILIES[key].tables, table)) || (SEPARATE_IDS.has(table) ? table : 'Event');
 function isSupportedCsv(filename) {
   const match = /^([A-Za-z]+)(?:_([A-Z]+))?\.csv$/.exec(filename);
-  return !!match && (Object.values(FAMILIES).some(family => Object.hasOwn(family.tables, match[1])) || (!!match[2] && Object.hasOwn(TABLES, match[1])));
+  return !!match && (Object.values(FAMILIES).some(family => Object.hasOwn(family.tables, match[1]) && (!family.strictRegional || match[2])) || (!!match[2] && Object.hasOwn(TABLES, match[1])));
 }
 function resolveCsvLayout(filenames, options = {}) {
   const available = new Set(filenames);
@@ -71,7 +77,8 @@ function resolveCsvLayout(filenames, options = {}) {
       if (suffix && !regions.includes(suffix)) throw new Error(`Unknown ${namespace.toLowerCase()} region: ${suffix}`);
     }
     for (const region of regions) {
-      const select = (table) => available.has(`${table}_${region}.csv`) ? `${table}_${region}.csv` : available.has(`${table}.csv`) ? `${table}.csv` : null;
+      const select = (table) => available.has(`${table}_${region}.csv`) ? `${table}_${region}.csv` : !family.strictRegional && available.has(`${table}.csv`) ? `${table}.csv` : null;
+      if (family.strictRegional && !select(family.main)) throw new Error(`Missing ${family.main}_${region}.csv`);
       if (!select(family.main)) continue;
       for (const table of Object.keys(family.tables)) {
         const name = select(table);
@@ -103,7 +110,7 @@ function readTable(file, table) {
     }
     return [{ table, file: path.basename(file), row: 3, eventId: null, fields }];
   }
-  const idField = SHARED_TABLE_IDS[table] || (table === 'EventPromo' ? 'EventPromoID' : 'EventID');
+  const idField = SHARED_TABLE_IDS[table] || (table === 'URLConfig' ? 'ID' : table === 'EventPromo' ? 'EventPromoID' : 'EventID');
   if (!headers.includes(idField)) throw new Error(`${path.basename(file)}: missing ${idField} header`);
   if (TABLES[table] || table === 'EventSetting') {
     for (const key of ['StartTime', 'EndTime']) {
@@ -114,6 +121,10 @@ function readTable(file, table) {
     const fields = Object.fromEntries(headers.map((key, col) => [key, (values[col] || '').trim()]));
     // Export format: field names, one description row, then records.
     if (index === 0 && !/^\d+$/.test(fields[idField])) return [];
+    if (table === 'URLConfig') {
+      if (!/^\d+$/.test(fields.Type)) throw new Error(`${path.basename(file)}:${index + 2}: invalid Type`);
+      if (Number(fields.Type) !== 99) return [];
+    }
     if (!/^\d+$/.test(fields[idField]) || !Number.isSafeInteger(Number(fields[idField]))) {
       throw new Error(`${path.basename(file)}:${index + 2}: invalid ${idField}`);
     }
@@ -163,6 +174,26 @@ function readNames(file) {
   return { byId, byTable };
 }
 
+function readUrlNames(files) {
+  const names = new Map();
+  for (const file of files) {
+    const wb = XLSX.readFile(file);
+    if (!wb.Sheets.URLConfig) throw new Error('URL name workbook must contain URLConfig');
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets.URLConfig, { header: 1, range: 0 });
+    const headers = rows[3] || []; const notes = rows[4] || [];
+    const idCol = headers.indexOf('ID'); const nameCol = headers.indexOf('ActivityName');
+    const noteCol = notes.findIndex(v => /策划备注|活动备注|^备注$/.test(String(v || '')));
+    if (idCol < 0 || nameCol < 0) throw new Error('Invalid URL name workbook headers');
+    for (const row of rows.slice(5)) {
+      if (!/^\d+$/.test(String(row[idCol]))) continue;
+      const name = [row[noteCol], row[nameCol]].find(v => v && !/^(TXT_|ITEM_NAME_|null$)/i.test(String(v)));
+      const id = Number(row[idCol]);
+      if (name && !names.has(id)) names.set(id, { name: String(name), file: path.basename(file) });
+    }
+  }
+  return names;
+}
+
 function createReader() {
   let activities = [];
   let summary = null;
@@ -176,18 +207,23 @@ function createReader() {
       if (summary?.['has' + namespace] && !layout['has' + namespace]) throw new Error(`${namespace} CSV files disappeared; previous data retained`);
     }
     const files = layout.files.map((file) => ({ ...file, path: path.join(configDir, file.name) }));
+    const urlNameFiles = layout.hasURLConfig ? Object.keys(URL_NAME_DEPOTS).map(name => path.join(configDir, name)) : [];
     // A partial export must not silently erase a server's data or inherit the base table.
     const nextSignature = JSON.stringify(files.map((file) => {
       const stat = fs.statSync(file.path);
       return [file.path, stat.size, stat.mtimeMs, stat.ctimeMs];
     }).concat([nameExcelPath && fs.existsSync(nameExcelPath)
       ? [nameExcelPath, fs.statSync(nameExcelPath).mtimeMs, fs.statSync(nameExcelPath).size, fs.statSync(nameExcelPath).ctimeMs]
-      : [nameExcelPath, 'missing']]));
+      : [nameExcelPath, 'missing']], urlNameFiles.map(file => fs.existsSync(file)
+      ? [file, fs.statSync(file).mtimeMs, fs.statSync(file).size, fs.statSync(file).ctimeMs] : [file, 'missing'])));
     if (nextSignature === signature) return;
     let names = { byId: new Map(), byTable: new Map() };
     let nameWarning = '';
     try { names = readNames(nameExcelPath); }
     catch (error) { nameWarning = error.message; }
+    let urlNames = new Map();
+    try { if (urlNameFiles.length) urlNames = readUrlNames(urlNameFiles); }
+    catch (error) { nameWarning = [nameWarning, error.message].filter(Boolean).join('; '); }
     const groups = new Map();
     const fileSummary = [];
     const commonByRegion = new Map();
@@ -218,16 +254,22 @@ function createReader() {
         if (main.length > 1) throw new Error(`Duplicate ${family.main} ID: ${group.region}/${group.eventId}`);
         if (!main.length) continue;
         const primary = main[0];
+        const isWeb = group.namespace === 'URLConfig';
+        const urlName = isWeb && urlNames.get(group.eventId);
+        const csvName = isWeb && primary.fields.ActivityName && !/^(TXT_|ITEM_NAME_|null$)/i.test(primary.fields.ActivityName) ? primary.fields.ActivityName : '';
         group.configs.push(...(commonByRegion.get(`${group.region}:${group.namespace}`) || []));
-        next.push({ ...group, regionLabel: regionLabel(group.region), name: family.label, nameSource: 'activity-type',
-          excelName: '', nameMapped: null, nameKey: '', source: primary.file,
+        next.push({ ...group, regionLabel: regionLabel(group.region), name: isWeb ? urlName?.name || csvName || `网页活动 ${group.eventId}` : family.label,
+          nameSource: isWeb ? urlName?.file || (csvName ? 'csv' : 'config-id') : 'activity-type',
+          excelName: urlName?.name || '', nameMapped: isWeb ? !!(urlName || csvName) : null,
+          nameKey: isWeb ? primary.fields.ActivityName : '', source: primary.file,
+          ...(isWeb ? { url: primary.fields.URL, urlType: 99 } : {}),
           sourceFiles: [...new Set(group.configs.map((record) => record.file))], category: family.main,
           sourceScope: primary.scope, startDate: primary.startDate, endDate: primary.endDate,
           startTime: primary.startTime, endTime: primary.endTime, timeBasis: 'server-local', types: [family.label],
           rewards: group.configs.filter((record) => record.table === family.reward).map((record) => ({
             name: `Reward ${record.fields.RewardID}`, rewardId: record.fields.RewardID,
             rewardIndex: record.fields.RewardIdx, needEventPoints: record.fields.NeedEventPoints,
-          })), rewardsAvailable: true, scheduleConflict: false, missingSetting: false });
+          })), rewardsAvailable: !isWeb, scheduleConflict: false, missingSetting: false });
         continue;
       }
       const settings = group.configs.filter((r) => r.table === 'EventSetting');
@@ -255,7 +297,7 @@ function createReader() {
     next.sort((a, b) => a.region.localeCompare(b.region) || (a.startDate || '9').localeCompare(b.startDate || '9') || a.eventId - b.eventId);
     activities = next;
     summary = { regions: regions.map((code) => ({ code, label: regionLabel(code), activities: next.filter((a) => a.region === code).length })),
-      files: fileSummary, sourceFileCount: tableCache.size, hasArena: layout.hasArena, hasBotMate: layout.hasBotMate,
+      files: fileSummary, sourceFileCount: tableCache.size, hasArena: layout.hasArena, hasBotMate: layout.hasBotMate, hasURLConfig: layout.hasURLConfig,
       nameWarning, unmappedNames: next.filter((a) => a.nameMapped === false).length,
       scheduleConflicts: next.filter((a) => a.scheduleConflict).length };
     signature = nextSignature;
@@ -263,4 +305,4 @@ function createReader() {
   return { load, getActivities: () => activities, getSummary: () => summary };
 }
 
-module.exports = { TABLES, ARENA_TABLES, BOT_MATE_TABLES, isSupportedCsv, resolveCsvLayout, regionLabel, createReader, readNames, readTable };
+module.exports = { TABLES, ARENA_TABLES, BOT_MATE_TABLES, URL_NAME_DEPOTS, isSupportedCsv, resolveCsvLayout, regionLabel, createReader, readNames, readTable };
