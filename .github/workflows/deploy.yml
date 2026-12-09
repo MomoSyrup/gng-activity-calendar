@@ -91,6 +91,15 @@ jobs:
 
           echo "BUNDLE_PATH=${BUNDLE_PATH}" >> "$GITHUB_ENV"
 
+      - name: Refresh official Google login certificates
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          node scripts/refresh-google-certificates.js download "$RUNNER_TEMP/google-certificates.json"
+          REMOTE_CERTS="/tmp/google-certificates-${GITHUB_RUN_ID}.json"
+          scp -i ~/.ssh/id_ed25519 -P "$SERVER_PORT" "$RUNNER_TEMP/google-certificates.json" "${SERVER_USER}@${SERVER_HOST}:${REMOTE_CERTS}"
+          echo "GOOGLE_CERT_BUNDLE=$REMOTE_CERTS" >> "$GITHUB_ENV"
+
       - name: Upload Release Bundle
         shell: bash
         run: |
@@ -126,7 +135,7 @@ jobs:
 
           ssh -i ~/.ssh/id_ed25519 -p "${SERVER_PORT}" \
             "${SERVER_USER}@${SERVER_HOST}" \
-            "APP_DIR='${SERVER_APP_DIR}' CSV_BUNDLE='${CSV_BUNDLE_REMOTE:-}' CSV_BUNDLE_SHA256='${CSV_BUNDLE_SHA256}' RELEASE_REV='${GITHUB_SHA}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
+            "APP_DIR='${SERVER_APP_DIR}' GOOGLE_CERT_BUNDLE='${GOOGLE_CERT_BUNDLE}' CSV_BUNDLE='${CSV_BUNDLE_REMOTE:-}' CSV_BUNDLE_SHA256='${CSV_BUNDLE_SHA256}' RELEASE_REV='${GITHUB_SHA}' RELEASE_TGZ='/tmp/gng-activity-calendar-release.tgz' RELEASE_DIR='/tmp/gng-activity-calendar-release' PROCESS_NAME='gng-activity-calendar' bash -s" \
             < ops/deploy.sh
 
       - name: Clean Up SSH Key

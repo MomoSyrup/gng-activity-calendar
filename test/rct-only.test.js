@@ -68,6 +68,7 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
       GOOGLE_LOGIN_ENABLED: 'true', GOOGLE_LOGIN_CLIENT_ID: 'fixture',
       EVENT_CSV_DIR: path.join(dataDir, 'config', 'rct'),
       APP_SESSION_SECRET: secret, APP_OWNER_EMAILS: 'owner@example.invalid',
+      HTTPS_PROXY: 'http://127.0.0.1:1',
     },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   };
@@ -94,6 +95,18 @@ test('RCT-only server preserves RCT data and rejects retired environments', { ti
     });
   }
   assert.match(logs, /initial_data_unavailable/);
+
+  await t.test('Google certificate outage returns a service error without exposing credentials or issuing a session', async () => {
+    const response = await fetch(base + '/api/auth/google', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ credential: 'fixture-token-must-not-appear-in-response' }), signal: AbortSignal.timeout(7000) });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.has('set-cookie'), false);
+    const result = await response.json();
+    assert.equal(result.error, 'google_certificates_unavailable');
+    assert.match(result.message, /登录验证服务暂时不可用/);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-token|googleapis/);
+    assert.doesNotMatch(logs, /fixture-token-must-not-appear-in-response/);
+  });
 
   await t.test('P4 manual sync requires admin and the agent endpoint rejects unscoped callers', async () => {
     assert.equal((await fetch(base + '/api/p4-sync', { method: 'POST' })).status, 401);

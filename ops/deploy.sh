@@ -37,6 +37,9 @@ if [[ -n "${RELEASE_DIR}" ]]; then
   [[ -d "${RELEASE_DIR}" ]] || fail "Release directory not found: ${RELEASE_DIR}"
   log "Installing candidate dependencies and validating RCT CSV before replacing the running release"
   npm ci --omit=dev --prefix "${RELEASE_DIR}"
+  if [[ -n "${GOOGLE_CERT_BUNDLE:-}" ]]; then
+    node "${RELEASE_DIR}/scripts/refresh-google-certificates.js" install "${APP_DIR}" "${GOOGLE_CERT_BUNDLE}"
+  fi
   if [[ -n "${CSV_BUNDLE:-}" ]]; then
     node "${RELEASE_DIR}/scripts/install-csv-bundle.js" "${APP_DIR}" "${CSV_BUNDLE}" "${CSV_BUNDLE_SHA256:?CSV bundle checksum is required}"
   fi
@@ -109,6 +112,8 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 node scripts/verify-csv-live.js "${APP_DIR}"
+node scripts/verify-google-login.js "${APP_DIR}"
+if [[ -n "${GOOGLE_CERT_BUNDLE:-}" ]]; then rm -f "${GOOGLE_CERT_BUNDLE}"; fi
 if [[ -n "${CSV_BUNDLE:-}" ]]; then rm -f "${CSV_BUNDLE}"; fi
 
 CURRENT_REV="${RELEASE_REV:-$(git rev-parse --short HEAD 2>/dev/null || true)}"

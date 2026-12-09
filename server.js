@@ -3,7 +3,7 @@ require('dotenv').config();
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
-const { OAuth2Client } = require('google-auth-library');
+const { createGoogleLoginClient } = require('./lib/google-login');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -60,7 +60,8 @@ const userDirectory = userDirectoryLib.createUserDirectoryStore({
 });
 
 // Google credentials are used only for interactive sign-in.
-const googleLoginClient = new OAuth2Client(GOOGLE_LOGIN_CLIENT_ID);
+const googleLoginClient = createGoogleLoginClient({ clientId: GOOGLE_LOGIN_CLIENT_ID,
+  cachePath: path.join(DATA_DIR, 'auth', 'google-signing-certificates.json') });
 
 // --------------- Data Cache ---------------
 
@@ -542,6 +543,7 @@ function buildHealthPayload() {
     lastPollSuccessAt: runtimeState.lastPollSuccessAt,
     lastPollError: runtimeState.lastPollError || null,
     initialLoadComplete: runtimeState.initialLoadComplete,
+    googleLogin: { enabled: GOOGLE_LOGIN_ENABLED, certificates: googleLoginClient.getCertificateStatus() },
   };
 }
 
@@ -615,10 +617,11 @@ app.post('/api/auth/google', express.json({ limit: '256kb' }), async (req, res) 
       },
     });
   } catch (error) {
-    logger.warn('google_login_rejected', { error: error.message });
-    return res.status(401).json({
-      error: 'google_login_rejected',
-      message: error.message || 'Google 登录失败',
+    const unavailable = error.code === 'google_certificates_unavailable';
+    logger.warn('google_login_rejected', { code: unavailable ? error.code : 'invalid_credential_or_account' });
+    return res.status(unavailable ? 503 : 401).json({
+      error: unavailable ? error.code : 'google_login_rejected',
+      message: unavailable ? error.message : 'Google 登录验证未通过，请使用允许的企业邮箱重新登录。',
     });
   }
 });

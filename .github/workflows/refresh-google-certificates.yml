@@ -1,0 +1,49 @@
+name: Refresh Google Login Certificates
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SERVER_HOST: ${{ secrets.SERVER_HOST }}
+      SERVER_USER: ${{ secrets.SERVER_USER }}
+      SERVER_PORT: ${{ secrets.SERVER_PORT }}
+      SERVER_APP_DIR: ${{ secrets.SERVER_APP_DIR }}
+      SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Fetch official public certificates over verified HTTPS
+        run: node scripts/refresh-google-certificates.js download "$RUNNER_TEMP/google-certificates.json"
+      - name: Install certificates and verify live signature checking
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${SERVER_PORT:=22}"
+          : "${SERVER_APP_DIR:=/opt/gng-activity-calendar}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy-key
+          chmod 600 ~/.ssh/deploy-key
+          ssh-keyscan -p "$SERVER_PORT" -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+          REMOTE_CERTS="/tmp/google-certificates-${GITHUB_RUN_ID}.json"
+          scp -i ~/.ssh/deploy-key -P "$SERVER_PORT" "$RUNNER_TEMP/google-certificates.json" "${SERVER_USER}@${SERVER_HOST}:${REMOTE_CERTS}"
+          ssh -i ~/.ssh/deploy-key -p "$SERVER_PORT" "${SERVER_USER}@${SERVER_HOST}" \
+            "node '$SERVER_APP_DIR/scripts/refresh-google-certificates.js' install '$SERVER_APP_DIR' '$REMOTE_CERTS' && node '$SERVER_APP_DIR/scripts/verify-google-login.js' '$SERVER_APP_DIR' && rm '$REMOTE_CERTS'"
+      - name: Clean temporary key
+        if: always()
+        run: rm -f ~/.ssh/deploy-key
